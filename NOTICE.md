@@ -13,6 +13,8 @@ Copyright its authors, licensed GPL-3.0-or-later.
 - Copied unmodified: `bg-sim-core`, `bg-state-engine`, `bg-card-db`, `bg-log-watcher`
 - `crates/vendor/examples/` holds three upstream example files used by those crates' tests
 
+The position of the leaderboard portraits in `crates/bo-core/src/layout.rs` also comes from cinder.
+
 Keep the vendored crates unmodified so upstream patch updates can be copied over. If a local change
 becomes necessary, list it here.
 

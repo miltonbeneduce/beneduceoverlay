@@ -9,6 +9,12 @@ Status: early development. Working today:
 - **Comp list** in the shop: the comps this lobby allows, best average placement first. Click one to
   see its cards as they look in the game, hold the mouse on a card to enlarge it, and click "All
   comps" to go back
+- **Fight odds** during combat: win, tie and loss, chance of lethal for both sides and average damage.
+  If a minion on the board cannot be simulated, the panel says that the odds are only a guess
+- **Luck**: after each fight, how likely its result was, and how many wins you are above or below what
+  the odds promised in this match
+- **Opponents**: tavern tier and main minion type beside each portrait on the leaderboard. Hold the
+  mouse on a portrait to see their triples and the board from your last fight against them
 - Turn counter and actions-per-minute counter
 
 Every panel can be switched off in the tray menu.
@@ -53,6 +59,12 @@ statistics from [Firestone](https://www.firestoneapp.com), at most every 8 hours
 - **Tiers** rank the heroes for this lobby: S is the best 10%, A the next 20%, B 30%, C 25%, D 15%.
 - **Core cards** are on at least half of a comp's sampled final boards. Comps with fewer than 200
   games are hidden.
+
+- **Fight odds** come from up to 10,000 simulated fights, from the boards as the fight began. In 112
+  fights from saved logs, no result was one they had called impossible. In the 105 of those that
+  Hearthstone Deck Tracker logged too, they were as accurate as its Bob's Buddy. A tie counts as half a win for luck, and guesses do not count.
+- **Results are never shown early.** Hearthstone logs a fight before it plays it. The overlay waits
+  until you have seen the end.
 
 ## Check
 

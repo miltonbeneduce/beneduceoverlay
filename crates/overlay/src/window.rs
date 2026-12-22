@@ -8,11 +8,12 @@ use windows::{
         Foundation::{COLORREF, HWND, POINT, RECT, SIZE},
         Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, ClientToScreen},
         UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, FindWindowW, GetClientRect, GetForegroundWindow,
-            GetSystemMetrics, HWND_TOPMOST, IsIconic, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
-            ULW_ALPHA, UpdateLayeredWindow, WINDOW_EX_STYLE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+            CreateWindowExW, DestroyWindow, FindWindowW, GetClientRect, GetCursorPos,
+            GetForegroundWindow, GetSystemMetrics, HWND_TOPMOST, IsIconic, SM_CXSCREEN,
+            SM_CYSCREEN, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+            SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WINDOW_EX_STYLE,
+            WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+            WS_POPUP,
         },
     },
     core::{PCWSTR, w},
@@ -165,6 +166,14 @@ pub fn find_game() -> GameState {
             foreground: GetForegroundWindow() == hwnd,
         })
     }
+}
+
+/// Where the mouse is on the screen.
+pub fn mouse() -> Option<(i32, i32)> {
+    let mut point = POINT::default();
+    // SAFETY: `point` outlives the call.
+    unsafe { GetCursorPos(&mut point) }.ok()?;
+    Some((point.x, point.y))
 }
 
 /// Stands in for the game window during a replay.

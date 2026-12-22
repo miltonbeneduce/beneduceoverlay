@@ -6,6 +6,8 @@ mod comps;
 mod counters;
 mod heroes;
 mod lobby;
+mod odds;
+mod opponents;
 mod pictures;
 #[cfg(test)]
 mod preview;

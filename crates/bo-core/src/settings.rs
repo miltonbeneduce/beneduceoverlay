@@ -31,6 +31,12 @@ pub struct Panels {
     pub apm: bool,
     pub heroes: bool,
     pub comps: bool,
+    pub odds: bool,
+    pub luck: bool,
+    /// Tavern tier and main type beside every opponent on the leaderboard.
+    pub opponent_labels: bool,
+    /// Last seen board while the mouse is on an opponent.
+    pub opponents: bool,
 }
 
 impl Default for Settings {
@@ -54,6 +60,10 @@ impl Default for Panels {
             apm: true,
             heroes: true,
             comps: true,
+            odds: true,
+            luck: true,
+            opponent_labels: true,
+            opponents: true,
         }
     }
 }

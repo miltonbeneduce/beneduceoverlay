@@ -1,87 +1,86 @@
-//! Simulates every fight of saved logs and compares with what really happened:
-//! `fights <HearthstoneJSON cards.json> <Power.log>...`
+//! Simulates every fight of saved logs and compares the odds with what really happened:
+//! `fights <cache folder> <Power.log>...`
 
-use bg_sim_core::{Settings, observed};
+use bg_sim_core::observed;
+use bo_core::game::{Game, Stage};
+use bo_data::{Bracket, odds, store::Store};
 use std::{
+    collections::BTreeMap,
     fs::File,
-    io::BufReader,
-    time::{Duration, Instant},
+    io::{BufRead, BufReader},
+    time::Instant,
 };
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let cards = bg_card_db::import(BufReader::new(
-        File::open(args.next().expect("cards")).expect("cards file"),
-    ))
-    .expect("cards");
-    let settings = Settings {
-        iterations: 10_000,
-        seed: 1,
-        time_budget: Some(Duration::from_millis(1500)),
-        precision: Some(1.0),
-    };
-    let (mut brier, mut count, mut impossible, mut unsure) = (0.0, 0, 0, 0);
+    let folder = args.next().expect("cache folder");
+    let (data, errors) = Store::new(folder.into()).load(Bracket(100));
+    assert!(errors.is_empty(), "{errors:?}");
+    let (mut score, mut count, mut impossible, mut unsure) = (0.0, 0, 0, 0);
     for log in args {
-        for game in bg_state_engine::replay::matches(BufReader::new(File::open(&log).expect("log")))
-            .expect("read")
-        {
-            println!("== match {} {}", game.match_number, game.mode);
-            for fight in &game.fights {
-                let started = Instant::now();
-                let estimate = bg_sim_core::run_in_live_pool(|| {
-                    observed::estimate_for_overlay_with_teammate(fight, None, &cards, settings)
-                });
-                match estimate {
-                    Ok((mode, estimate)) => {
-                        let sim = &estimate.simulation;
-                        let pct = |n| f64::from(sim.resolved_pct(n));
-                        let real = fight.observed_damage;
-                        let chance = real.map(|real| {
-                            pct(match real.signum() {
-                                1 => sim.wins,
-                                0 => sim.ties,
-                                _ => sim.losses,
-                            })
-                        });
-                        if let Some(real) = real {
-                            count += 1;
-                            for (sign, n) in [(1, sim.wins), (0, sim.ties), (-1, sim.losses)] {
-                                let hit = if real.signum() == sign { 1.0 } else { 0.0 };
-                                brier += (pct(n) / 100.0 - hit).powi(2) / 3.0;
-                            }
-                            impossible += i32::from(chance == Some(0.0));
-                        }
-                        let effects: Vec<_> = estimate
-                            .unsupported_effects
-                            .iter()
-                            .map(|e| e.name.as_str())
-                            .collect();
-                        unsure += i32::from(!effects.is_empty());
-                        println!(
-                            "{} r{:>2} W{:5.1} T{:5.1} L{:5.1} lethal{:5.1} death{:5.1} avg {:?} real {:?} chance {:?} {:?} n{} {:.0?} ghost {} {effects:?}",
-                            &fight.clock[..8.min(fight.clock.len())],
-                            fight.round,
-                            pct(sim.wins),
-                            pct(sim.ties),
-                            pct(sim.losses),
-                            pct(sim.lethal),
-                            pct(sim.death),
-                            sim.damage.mean.map(|m| (m * 10.0).round() / 10.0),
-                            real,
-                            chance.map(f64::round),
-                            mode,
-                            sim.completed,
-                            started.elapsed(),
-                            observed::is_ghost(fight)
-                        );
-                    }
-                    Err(error) => println!("r{} failed: {error:#}", fight.round),
-                }
+        let (mut game, mut results) = (Game::default(), BTreeMap::new());
+        for line in BufReader::new(File::open(&log).expect("log")).split(b'\n') {
+            if !game.ingest(line.expect("line").trim_ascii_end()) {
+                continue;
             }
+            let view = game.view();
+            if let Some(fight) = &view.fight
+                && !results.contains_key(&(view.id, fight.0.round))
+            {
+                let started = Instant::now();
+                let odds = odds::simulate(&fight.0, &data.sim_cards);
+                results.insert(
+                    (view.id, fight.0.round),
+                    (odds, fight.0.clone(), started.elapsed()),
+                );
+            }
+            for outcome in view.outcomes.iter() {
+                assert!(
+                    view.stage == Stage::GameOver || outcome.round < view.turn,
+                    "revealed early"
+                );
+                let Some((odds, fight, time)) = results.get_mut(&(view.id, outcome.round)) else {
+                    continue;
+                };
+                let Ok(result) = std::mem::replace(odds, Err(anyhow::anyhow!("printed"))) else {
+                    continue;
+                };
+                if outcome.round == 1 {
+                    println!("== match {}", view.match_number);
+                }
+                let hit =
+                    [1, 0, -1].map(|sign| f32::from(u8::from(outcome.damage.signum() == sign)));
+                score += [result.win, result.tie, result.loss]
+                    .iter()
+                    .zip(hit)
+                    .map(|(p, hit)| (p - hit).powi(2) / 3.0)
+                    .sum::<f32>();
+                count += 1;
+                impossible += i32::from(result.chance_of(outcome.damage) == 0.0);
+                unsure += i32::from(!result.unsure.is_empty());
+                println!(
+                    "{} r{:>2} W{:5.1} T{:5.1} L{:5.1} lethal{:5.1} death{:5.1} dealt {:.1} taken {:.1} real Some({}) {time:.0?} ghost {} {:?}",
+                    &fight.clock[..8],
+                    fight.round,
+                    result.win * 100.0,
+                    result.tie * 100.0,
+                    result.loss * 100.0,
+                    result.kill * 100.0,
+                    result.die * 100.0,
+                    result.dealt,
+                    result.taken,
+                    outcome.damage,
+                    observed::is_ghost(fight),
+                    result.unsure
+                );
+            }
+        }
+        for opponent in game.view().opponents.iter() {
+            println!("   {opponent:?}");
         }
     }
     println!(
-        "{count} fights with a result, Brier {:.3}, impossible {impossible}, with missing effects {unsure}",
-        brier / f64::from(count.max(1))
+        "{count} fights with a result, Brier {:.4}, impossible {impossible}, unsure {unsure}",
+        score / count.max(1) as f32
     );
 }

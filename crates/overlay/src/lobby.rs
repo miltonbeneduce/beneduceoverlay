@@ -18,7 +18,7 @@ use std::{
 };
 
 /// Process id and match number, so an old answer is never used for a new match.
-type Match = (u32, u32);
+type Match = (u32, u64);
 
 const RETRY: Duration = Duration::from_secs(1);
 /// After this many tries the shop has to do.
@@ -36,7 +36,7 @@ pub struct Lobby {
     requests: Sender<Option<Match>>,
     requested: Option<Match>,
     answer: Arc<Mutex<(Option<Match>, Answer)>>,
-    manual: (u32, Vec<Tribe>),
+    manual: (u64, Vec<Tribe>),
 }
 
 impl Lobby {
@@ -67,7 +67,7 @@ impl Lobby {
         }
         let playing = matches!(view.stage, Stage::HeroPick | Stage::Shop | Stage::Combat);
         let wanted = (read_memory && playing && !view.log_complete)
-            .then(|| GameProcess::id().map(|id| (id, view.match_number)))
+            .then(|| GameProcess::id().map(|id| (id, view.id)))
             .flatten();
         if self.requested != wanted {
             self.requested = wanted;
@@ -92,7 +92,7 @@ impl Lobby {
 
     /// Types chosen by hand for this match.
     pub fn manual(&self, view: &MatchView) -> &[Tribe] {
-        if self.manual.0 == view.match_number {
+        if self.manual.0 == view.id {
             &self.manual.1
         } else {
             &[]
@@ -107,7 +107,7 @@ impl Lobby {
             chosen.push(tribe);
             chosen.sort_unstable();
         }
-        self.manual = (view.match_number, chosen);
+        self.manual = (view.id, chosen);
     }
 
     pub fn clear_manual(&mut self) {
@@ -199,13 +199,13 @@ mod tests {
                 )
             })
             .collect();
-        Cards::new(cards::parse(format!("[{}]", list.join(",")).as_bytes()).unwrap())
+        Cards::split(cards::parse(format!("[{}]", list.join(",")).as_bytes()).unwrap()).0
     }
 
     fn seen(ids: &[&str]) -> MatchView {
         MatchView {
             stage: Stage::Shop,
-            match_number: 1,
+            id: 1,
             shop_seen: Arc::new(ids.iter().map(|&id| id.to_owned()).collect()),
             ..Default::default()
         }
@@ -238,7 +238,7 @@ mod tests {
         }
         lobby.toggle(&view, Tribe::Beast);
         assert_eq!(lobby.tribes(&view, false, &cards), chosen);
-        view.match_number = 2;
+        view.id = 2;
         assert!(lobby.manual(&view).is_empty());
         assert_eq!(lobby.tribes(&view, false, &cards)[0], Tribe::Beast);
     }

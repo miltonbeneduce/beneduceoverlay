@@ -523,7 +523,9 @@ name = "overlay"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bg-card-db",
  "bg-log-watcher",
+ "bg-state-engine",
  "bo-core",
  "bo-data",
  "bo-mem",

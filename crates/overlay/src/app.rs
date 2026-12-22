@@ -7,7 +7,9 @@ use crate::{
     counters::Counters,
     heroes::{Heroes, names},
     lobby::Lobby,
-    pictures::Pictures,
+    odds::{LuckPanel, OddsPanel, Simulator},
+    opponents::{self, Details, Labels},
+    pictures::{Pictures, User},
     source::{self, Shared},
     stats::Stats,
     tray::{self, Command, Menu, Tray, WM_TRAY},
@@ -22,6 +24,7 @@ use bo_core::{
     settings::{self, Settings},
     tribe::Tribe,
 };
+use bo_data::cards::Cards;
 use std::{
     cell::RefCell,
     path::PathBuf,
@@ -73,15 +76,20 @@ struct App {
     heroes: Slot<Heroes>,
     comps: Slot<Comps>,
     large: Slot<Large>,
+    odds: Slot<OddsPanel>,
+    luck: Slot<LuckPanel>,
+    labels: Slot<Labels>,
+    opponent: Slot<Details>,
+    simulator: Simulator,
     stats: Stats,
     lobby: Lobby,
     pictures: Pictures,
-    /// Match number and name of the comp the player chose.
-    chosen: Option<(u32, String)>,
+    /// Match and name of the comp the player chose.
+    chosen: Option<(u64, String)>,
     /// Mouse position inside the comp panel.
     mouse: Option<(i32, i32)>,
     /// The match the statistics were last checked for.
-    checked_match: Option<u32>,
+    checked_match: Option<u64>,
     tray: Tray,
     game_seen: Option<Instant>,
     tick_ms: u32,
@@ -183,6 +191,11 @@ pub fn run(options: Options) -> Result<()> {
         heroes: Slot::new(false)?,
         comps: Slot::new(true)?,
         large: Slot::new(false)?,
+        odds: Slot::new(false)?,
+        luck: Slot::new(false)?,
+        labels: Slot::new(false)?,
+        opponent: Slot::new(false)?,
+        simulator: Simulator::new(wake),
         stats,
         lobby: Lobby::new(wake),
         pictures: Pictures::new(wake),
@@ -355,14 +368,21 @@ impl App {
         if let Some(problem) = self.stats.take_problem() {
             self.tray.notify(&problem);
         }
+        let latest = self.shared.get();
+        let data = self.stats.get();
+        // Also while the game is minimised, so no fight is missed.
+        self.simulator.follow(&latest.view, &data.sim_cards);
         let Some(game) = game else {
             self.counters.panel.hide();
             self.heroes.panel.hide();
             self.comps.panel.hide();
             self.large.panel.hide();
+            self.odds.panel.hide();
+            self.luck.panel.hide();
+            self.labels.panel.hide();
+            self.opponent.panel.hide();
             return Ok(());
         };
-        let latest = self.shared.get();
         let (now, quiet) = if self.replaying {
             (latest.clock, Duration::ZERO)
         } else {
@@ -372,21 +392,36 @@ impl App {
         let stage = latest.view.stage_after(quiet);
         // APM changes with every tick of the clock, so only look at whole seconds.
         let now = now / 1000 * 1000;
-        if stage == Stage::HeroPick && self.checked_match != Some(latest.view.match_number) {
-            self.checked_match = Some(latest.view.match_number);
+        if stage == Stage::HeroPick && self.checked_match != Some(latest.view.id) {
+            self.checked_match = Some(latest.view.id);
             self.stats.load(self.settings.bracket);
         }
-        let data = self.stats.get();
         let lobby = self
             .lobby
             .tribes(&latest.view, self.may_read_memory(), &data.cards);
 
         let painter = &self.painter;
+        let counters = Counters::new(&latest.view, stage, &self.settings, now, scale);
+        let no_counters = counters.is_none();
         self.counters.update(
-            Counters::new(&latest.view, stage, &self.settings, now, scale),
+            counters,
             |content| content.draw(painter),
             |size| layout::counters(game.area, size, scale),
         )?;
+        let odds = |round| self.simulator.odds(&latest.view, round);
+        self.odds.update(
+            OddsPanel::new(&latest.view, stage, &self.settings, odds, scale),
+            |content| content.draw(painter),
+            |size| layout::odds(game.area, size, scale),
+        )?;
+        let above = layout::counters(game.area, self.counters.size, scale);
+        self.luck.update(
+            LuckPanel::new(&latest.view, stage, &self.settings, odds, scale),
+            |content| content.draw(painter),
+            |size| layout::below(above, no_counters, size, scale),
+        )?;
+        self.show_opponents(&latest.view, stage, &data.cards, game, scale)?;
+        let painter = &self.painter;
         self.heroes.update(
             Heroes::new(&latest.view, stage, &self.settings, &data, &lobby, scale),
             |content| content.draw(painter),
@@ -395,12 +430,12 @@ impl App {
         let chosen = self
             .chosen
             .as_ref()
-            .filter(|(number, _)| *number == latest.view.match_number)
+            .filter(|(id, _)| *id == latest.view.id)
             .map(|(_, comp)| comp.as_str());
         let room = layout::comps_room(game.area, scale);
         let comps = Comps::new(stage, &self.settings, &data, &lobby, scale, room).map(|comps| {
             comps
-                .choose(chosen, |cards| self.pictures.get(cards))
+                .choose(chosen, |cards| self.pictures.get(User::Comps, cards))
                 .hover(self.mouse)
         });
         let large = comps.as_ref().and_then(Comps::enlarged);
@@ -420,6 +455,36 @@ impl App {
             large.map(|(card, _)| card),
             |content| content.draw(painter),
             |size| layout::beside(game.area, list, down, size, scale),
+        )
+    }
+
+    fn show_opponents(
+        &mut self,
+        view: &MatchView,
+        stage: Stage,
+        cards: &Cards,
+        game: GameWindow,
+        scale: f32,
+    ) -> Result<()> {
+        let painter = &self.painter;
+        let board = layout::board_scale(game.area);
+        let width = (opponents::LABELS * scale).ceil() as i32;
+        let labels = layout::labels(game.area, (width, 0))
+            .and_then(|_| Labels::new(view, stage, &self.settings, cards, board, scale));
+        self.labels.update(
+            labels,
+            |content| content.draw(painter),
+            |size| layout::labels(game.area, size).unwrap_or_default(),
+        )?;
+        // The leaderboard belongs to the game, so its portraits get no window of their own.
+        let place = window::mouse()
+            .filter(|_| game.foreground)
+            .and_then(|mouse| layout::leaderboard_place(game.area, mouse));
+        let load = |cards| self.pictures.get(User::Opponent, cards);
+        self.opponent.update(
+            Details::new(view, stage, &self.settings, cards, place, load, scale),
+            |content| content.draw(painter),
+            |size| layout::opponent(game.area, place.unwrap_or(1), size),
         )
     }
 
@@ -452,7 +517,7 @@ impl App {
             .as_ref()
             .and_then(|comps| comps.click(position));
         self.chosen = match click {
-            Some(Click::Choose(comp)) => Some((self.shared.get().view.match_number, comp)),
+            Some(Click::Choose(comp)) => Some((self.shared.get().view.id, comp)),
             Some(Click::Back) => None,
             None => return,
         };
@@ -511,6 +576,10 @@ impl App {
             Command::ToggleApm => self.settings.panels.apm ^= true,
             Command::ToggleHeroes => self.settings.panels.heroes ^= true,
             Command::ToggleComps => self.settings.panels.comps ^= true,
+            Command::ToggleOdds => self.settings.panels.odds ^= true,
+            Command::ToggleLuck => self.settings.panels.luck ^= true,
+            Command::ToggleOpponentLabels => self.settings.panels.opponent_labels ^= true,
+            Command::ToggleOpponents => self.settings.panels.opponents ^= true,
             Command::Bracket(bracket) => {
                 self.settings.bracket = bracket.0;
                 self.stats.load(bracket.0);

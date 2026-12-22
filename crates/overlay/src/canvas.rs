@@ -467,8 +467,9 @@ impl Picture {
 /// Drawing must not hold on to memory: an hour of play redraws thousands of times.
 ///
 /// Single readings vary by more than a megabyte, so this compares the lowest of several. A leak
-/// raises the lowest reading too. Direct2D's own caches settle within the limit, while a single
-/// bitmap lost per redraw would be ten times above it.
+/// raises the lowest reading too. Direct2D first fills its own caches, for each text size, so
+/// draw at one size like the app does. A single bitmap lost per redraw would be ten times above the
+/// limit.
 #[cfg(test)]
 pub fn assert_no_leak(mut draw: impl FnMut(u32)) {
     let mut lowest = |rounds: std::ops::Range<u32>| {
@@ -480,8 +481,9 @@ pub fn assert_no_leak(mut draw: impl FnMut(u32)) {
             .min()
             .unwrap()
     };
-    let (before, handles) = (lowest(0..5), gdi_objects());
-    let after = lowest(5..15);
+    lowest(0..5);
+    let (before, handles) = (lowest(5..10), gdi_objects());
+    let after = lowest(10..20);
     println!("private bytes: {before} -> {after}");
     assert!(after < before + 2_000_000, "{before} -> {after}");
     // Windows allows 10,000 of these per program.

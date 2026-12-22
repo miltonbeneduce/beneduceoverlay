@@ -31,6 +31,10 @@ pub enum Command {
     ToggleApm,
     ToggleHeroes,
     ToggleComps,
+    ToggleOdds,
+    ToggleLuck,
+    ToggleOpponentLabels,
+    ToggleOpponents,
     Bracket(Bracket),
     Tribe(Tribe),
     DetectTribes,
@@ -131,6 +135,20 @@ impl Builder {
             Command::ToggleHeroes,
         )?;
         self.item(root, "Comp statistics", panels.comps, Command::ToggleComps)?;
+        self.item(root, "Fight odds", panels.odds, Command::ToggleOdds)?;
+        self.item(root, "Luck", panels.luck, Command::ToggleLuck)?;
+        self.item(
+            root,
+            "Opponents' tier and type",
+            panels.opponent_labels,
+            Command::ToggleOpponentLabels,
+        )?;
+        self.item(
+            root,
+            "Opponents' last board",
+            panels.opponents,
+            Command::ToggleOpponents,
+        )?;
         self.item(root, "Turn counter", panels.turn, Command::ToggleTurn)?;
         self.item(root, "Actions per minute", panels.apm, Command::ToggleApm)?;
         line(root)?;

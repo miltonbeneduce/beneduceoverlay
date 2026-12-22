@@ -3,9 +3,17 @@
 //! Hearthstone writes combat results to the log before it animates them. Everything here follows the
 //! *visual* phase, so the overlay never reveals a result the player has not seen yet.
 
-use crate::{apm::Apm, clock::line_clock_ms, offer::HeroOffer};
-use bg_state_engine::{Change, Phase, Snapshot, Tracker};
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use crate::{
+    apm::Apm,
+    clock::{elapsed_ms, line_clock_ms},
+    offer::HeroOffer,
+};
+use bg_state_engine::{Change, Combat, Phase, Snapshot, Tracker};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Stage {
@@ -18,8 +26,59 @@ pub enum Stage {
     GameOver,
 }
 
+/// A fight exactly as it was first logged. Later the log fills in cards that were still hidden when
+/// the fight began, and those must not be used for anything shown to the player.
+#[derive(Debug, Clone)]
+pub struct Fight(pub Arc<Combat>);
+
+impl PartialEq for Fight {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Fight {}
+
+/// The result of a fight the player has finished watching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Outcome {
+    pub round: u32,
+    /// Damage dealt, or taken if negative. Zero is a tie.
+    pub damage: i16,
+}
+
+/// Another player, as far as the game shows them to everyone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opponent {
+    pub seat: u8,
+    pub hero: String,
+    pub place: u8,
+    pub tier: Option<u8>,
+    pub triples: u16,
+    pub health: i32,
+    pub next: bool,
+    /// The board from the last fight against them.
+    pub seen: Option<Arc<SeenBoard>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeenBoard {
+    pub round: u32,
+    pub minions: Vec<SeenMinion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeenMinion {
+    pub card: String,
+    pub attack: i32,
+    pub health: i32,
+    pub golden: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MatchView {
+    /// Different for every match since the program started.
+    pub id: u64,
     pub stage: Stage,
     pub turn: u32,
     pub apm: Apm,
@@ -31,10 +90,26 @@ pub struct MatchView {
     pub offered: Arc<Vec<String>>,
     /// Every card seen in Bob's shop during this match.
     pub shop_seen: Arc<BTreeSet<String>>,
+    /// The latest fight in the log. The screen may not have reached it yet: compare its round.
+    pub fight: Option<Fight>,
+    /// Results of the fights the player has watched.
+    pub outcomes: Arc<Vec<Outcome>>,
+    /// Living and defeated opponents by place. Updated in the shop only, so it reveals nothing.
+    pub opponents: Arc<Vec<Opponent>>,
+}
+
+impl MatchView {
+    /// The fight on screen.
+    pub fn current_fight(&self) -> Option<&Arc<Combat>> {
+        let fight = &self.fight.as_ref()?.0;
+        (self.stage == Stage::Combat && fight.round == self.turn).then_some(fight)
+    }
 }
 
 /// Leaving a match skips the last animations, so their end is never logged.
 const LEFT_MATCH_AFTER: Duration = Duration::from_secs(10);
+/// How often the opponents are looked at in the shop.
+const OPPONENTS_EVERY_MS: u32 = 3_000;
 
 impl MatchView {
     /// The stage to display, given how long the log has been quiet.
@@ -54,12 +129,18 @@ pub struct Game {
     view: MatchView,
     match_number: u32,
     counted_actions: usize,
+    matches: u64,
+    opponents_at: Option<u32>,
+    boards: BTreeMap<u8, Arc<SeenBoard>>,
 }
 
 impl Game {
     /// Starts over for a new log file. `preceding` is the number of matches skipped in that file.
     pub fn reset(&mut self, preceding: u32) {
+        let matches = self.matches + 1;
         *self = Self::default();
+        self.matches = matches;
+        self.view.id = matches;
         self.tracker.set_match_number(preceding);
         self.match_number = preceding;
     }
@@ -84,8 +165,9 @@ impl Game {
         let changed = match self.tracker.ingest(line) {
             Change::Match | Change::Phase => self.phase_changed(line) | self.look_at_shop(),
             Change::Action => self.action_logged() | self.look_at_shop(),
-            Change::None | Change::Combat | Change::Triple => false,
-        };
+            Change::Combat => self.fight_logged(),
+            Change::None | Change::Triple => false,
+        } | self.look_at_opponents(line);
         // Heroes are only offered before the first turn.
         let picking = self.view.turn == 0
             && std::str::from_utf8(line).is_ok_and(|line| self.offer.ingest(line));
@@ -102,7 +184,11 @@ impl Game {
         let before = self.view.clone();
         if snapshot.match_number != self.match_number {
             self.match_number = snapshot.match_number;
+            self.matches += 1;
+            self.opponents_at = None;
+            self.boards.clear();
             self.view = MatchView {
+                id: self.matches,
                 match_number: snapshot.match_number,
                 ..Default::default()
             };
@@ -129,7 +215,109 @@ impl Game {
         if matches!(stage, Stage::Shop | Stage::Combat) {
             self.view.turn = visible_turn(stage, snapshot.phase, snapshot.round);
         }
+        self.collect_outcomes();
         self.view != before
+    }
+
+    fn fight_logged(&mut self) -> bool {
+        let Some(fight) = self.tracker.fights().last() else {
+            return false;
+        };
+        let known = self.view.fight.as_ref().map(|known| known.0.round);
+        let new = known != Some(fight.round);
+        if new {
+            self.view.fight = Some(Fight(Arc::new(fight.clone())));
+        }
+        self.collect_outcomes() | new
+    }
+
+    /// Adds results once the player has seen the fight end.
+    fn collect_outcomes(&mut self) -> bool {
+        let watched = match self.view.stage {
+            Stage::Shop | Stage::Combat => self.view.turn.saturating_sub(1),
+            Stage::GameOver => u32::MAX,
+            Stage::Idle | Stage::HeroPick => return false,
+        };
+        let last = self.view.outcomes.last().map_or(0, |outcome| outcome.round);
+        let new: Vec<Outcome> = self
+            .tracker
+            .fights()
+            .iter()
+            .filter(|fight| fight.round > last && fight.round <= watched)
+            .filter_map(|fight| {
+                Some(Outcome {
+                    round: fight.round,
+                    damage: fight.observed_damage?,
+                })
+            })
+            .collect();
+        if new.is_empty() {
+            return false;
+        }
+        Arc::make_mut(&mut self.view.outcomes).extend(new);
+        true
+    }
+
+    /// Looks at the other players every few seconds while the log and the screen are in the shop.
+    fn look_at_opponents(&mut self, line: &[u8]) -> bool {
+        if self.view.stage != Stage::Shop {
+            self.opponents_at = None;
+            return false;
+        }
+        let Some(now) = line_clock_ms(line) else {
+            return false;
+        };
+        if self
+            .opponents_at
+            .is_some_and(|last| elapsed_ms(last, now) < OPPONENTS_EVERY_MS)
+        {
+            return false;
+        }
+        self.opponents_at = Some(now);
+        let Some(snapshot) = self.tracker.snapshot() else {
+            return false;
+        };
+        if snapshot.phase != Phase::Recruit {
+            return false;
+        }
+        for fight in &snapshot.fights {
+            // The ghost of a defeated player fights under another hero, and is of no interest.
+            let hero = fight.observed_opponent_hero.as_deref();
+            let seat = fight.observed_opponent_seat.or_else(|| {
+                let same = |other: &&bg_state_engine::Hero| other.card_id.as_deref() == hero;
+                snapshot.lobby_heroes.iter().find(same)?.seat
+            });
+            if let (Some(_), Some(seat)) = (hero, seat)
+                && self.boards.get(&seat).is_none_or(|b| b.round < fight.round)
+            {
+                self.boards.insert(seat, Arc::new(seen_board(fight)));
+            }
+        }
+        let opponents: Vec<Opponent> = snapshot
+            .lobby_heroes
+            .iter()
+            .filter(|hero| hero.seat.is_some() && hero.seat != snapshot.local_seat)
+            .filter_map(|hero| {
+                let seat = hero.seat?;
+                Some(Opponent {
+                    seat,
+                    hero: hero.card_id.clone()?,
+                    place: hero
+                        .visual_leaderboard_place
+                        .unwrap_or(hero.leaderboard_place),
+                    tier: hero.tavern_tier,
+                    triples: hero.triples.unwrap_or(0),
+                    health: hero.health.unwrap_or(0),
+                    next: snapshot.next_opponent_seat == Some(seat),
+                    seen: self.boards.get(&seat).cloned(),
+                })
+            })
+            .collect();
+        let changed = *self.view.opponents != opponents;
+        if changed {
+            self.view.opponents = Arc::new(opponents);
+        }
+        changed
     }
 
     /// Remembers the cards in Bob's shop. Returns `true` if there was a new one.
@@ -156,6 +344,26 @@ impl Game {
             self.view.apm.action();
         }
         new > 0 && self.view.stage == Stage::Shop
+    }
+}
+
+/// The board as it entered the fight.
+fn seen_board(fight: &Combat) -> SeenBoard {
+    let minions = fight
+        .start
+        .as_ref()
+        .map_or(&fight.opposing, |start| &start.opposing);
+    let minions = minions.iter().filter_map(|minion| {
+        Some(SeenMinion {
+            card: minion.card_id.clone()?,
+            attack: minion.attack.unwrap_or(0),
+            health: minion.health.unwrap_or(0),
+            golden: minion.golden == Some(true),
+        })
+    });
+    SeenBoard {
+        round: fight.round,
+        minions: minions.collect(),
     }
 }
 

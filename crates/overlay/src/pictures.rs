@@ -27,8 +27,16 @@ pub const RATIO: f32 = 316.0 / 226.0;
 pub type Key = (String, u32);
 type Ready = Arc<Mutex<HashMap<Key, Arc<Art>>>>;
 
+/// The panels that show pictures.
+#[derive(Debug, Clone, Copy)]
+pub enum User {
+    Comps,
+    Opponent,
+}
+
 pub struct Pictures {
-    wanted: Vec<Key>,
+    /// What each panel wants to show.
+    wanted: [Vec<Key>; 2],
     requests: Sender<Vec<Key>>,
     ready: Ready,
 }
@@ -46,22 +54,24 @@ impl Pictures {
             }
         });
         Self {
-            wanted: Vec::new(),
+            wanted: Default::default(),
             requests,
             ready,
         }
     }
 
-    /// The pictures of these cards, `None` while one is still loading. All others are freed.
-    pub fn get(&mut self, wanted: Vec<Key>) -> Vec<Option<Arc<Art>>> {
+    /// The pictures of these cards, `None` while one is still loading. All others that `user`
+    /// asked for earlier are freed.
+    pub fn get(&mut self, user: User, wanted: Vec<Key>) -> Vec<Option<Arc<Art>>> {
         let mut ready = self.ready.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.wanted != wanted {
-            ready.retain(|key, _| wanted.contains(key));
-            self.wanted = wanted;
+        let user = user as usize;
+        if self.wanted[user] != wanted {
+            self.wanted[user] = wanted;
+            ready.retain(|key, _| self.wanted.iter().flatten().any(|wanted| wanted == key));
             // Fails only if the thread is gone; the cards are then shown without pictures.
-            let _ = self.requests.send(self.wanted.clone());
+            let _ = self.requests.send(self.wanted.concat());
         }
-        self.wanted
+        self.wanted[user]
             .iter()
             .map(|key| ready.get(key).cloned())
             .collect()

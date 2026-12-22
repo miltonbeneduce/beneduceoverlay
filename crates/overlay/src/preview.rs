@@ -4,6 +4,8 @@ use crate::{
     canvas::{Art, Painter, Picture},
     comps::{Click, Comps},
     heroes::Heroes,
+    odds::{OddsPanel, tests as odds},
+    opponents::{Details, Labels, tests as opponents},
     pictures::{self, Key},
 };
 use bo_core::{
@@ -41,7 +43,8 @@ fn sample() -> Data {
     let cards = r#"[{"id":"HERO_A","dbfId":1,"name":"Hero A","type":"HERO","battlegroundsHero":true},
         {"id":"MINION","dbfId":2,"name":"Minion","type":"MINION","techLevel":2,"race":"DEMON"}]"#;
     Data {
-        cards: Cards::new(cards::parse(cards.as_bytes()).unwrap()),
+        cards: Cards::split(cards::parse(cards.as_bytes()).unwrap()).0,
+        sim_cards: Arc::default(),
         heroes: vec![HeroStats {
             id: "HERO_A".into(),
             games: 5000,
@@ -133,13 +136,12 @@ fn a_click_opens_a_comp_and_goes_back() {
 fn statistics_do_not_leak() {
     let painter = Painter::new().unwrap();
     let (data, settings, view) = (sample(), Settings::default(), offered(&["HERO_A"]));
-    crate::canvas::assert_no_leak(|number| {
-        let scale = 1.0 + (number % 7) as f32 * 0.05;
-        Heroes::new(&view, Stage::HeroPick, &settings, &data, &LOBBY, scale)
+    crate::canvas::assert_no_leak(|_| {
+        Heroes::new(&view, Stage::HeroPick, &settings, &data, &LOBBY, 1.0)
             .unwrap()
             .draw(&painter)
             .unwrap();
-        let comps = Comps::new(Stage::Shop, &settings, &data, &LOBBY, scale, 900).unwrap();
+        let comps = Comps::new(Stage::Shop, &settings, &data, &LOBBY, 1.0, 900).unwrap();
         comps.draw(&painter).unwrap();
         comps
             .choose(Some("demon_test"), |cards| {
@@ -154,6 +156,90 @@ fn statistics_do_not_leak() {
             .draw(&painter)
             .unwrap();
     });
+}
+
+#[test]
+#[ignore = "measures memory, so run it alone"]
+fn combat_panels_do_not_leak() {
+    let (painter, settings) = (Painter::new().unwrap(), Settings::default());
+    let seen = opponents::board(&["DEMON", "BEAST"]);
+    let view = opponents::shop(vec![opponents::opponent(1, 30, Some(seen))]);
+    let cards = opponents::sample_cards();
+    crate::canvas::assert_no_leak(|_| {
+        let known = Some(Some(Arc::new(odds::sample(&["X"]))));
+        OddsPanel::new(&odds::fighting(4), Stage::Combat, &settings, |_| known, 1.0)
+            .unwrap()
+            .draw(&painter)
+            .unwrap();
+        Labels::new(&view, Stage::Shop, &settings, &cards, 1.0, 1.0)
+            .unwrap()
+            .draw(&painter)
+            .unwrap();
+        let load = |cards: Vec<Key>| vec![None; cards.len()];
+        Details::new(&view, Stage::Shop, &settings, &cards, Some(1), load, 1.0)
+            .unwrap()
+            .draw(&painter)
+            .unwrap();
+    });
+}
+
+/// Draws the panels about opponents with real cards.
+#[test]
+#[ignore = "writes a picture for looking at, and downloads cards"]
+fn opponents_preview() {
+    let painter = Painter::new().unwrap();
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/preview/cache");
+    let store = Store::new(folder.into());
+    let (data, errors) = store.load(Bracket(100));
+    assert!(errors.is_empty(), "{errors:?}");
+    let (width, height) = (1920, 1080);
+    let area = Rect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    let board = [
+        "BG33_883_G",
+        "BG33_885_G",
+        "BG33_884",
+        "BG33_884",
+        "BG35_883",
+        "BG26_867_G",
+    ];
+    let others = (1..=8).filter(|&place| place != 4).map(|place| {
+        let seen = (place != 3).then(|| opponents::board(&board));
+        opponents::opponent(place, if place > 6 { 0 } else { 20 }, seen)
+    });
+    let (view, settings) = (opponents::shop(others.collect()), Settings::default());
+    let mut picture = Picture::new(width, height);
+    let labels = Labels::new(&view, Stage::Shop, &settings, &data.cards, 1.0, 1.0)
+        .unwrap()
+        .draw(&painter)
+        .unwrap();
+    let place = layout::labels(area, (labels.width, labels.height)).unwrap();
+    picture.add(&labels, place.x, place.y);
+    for hovered in [1, 3, 5] {
+        let load = |cards: Vec<Key>| {
+            let load = |(card, width): Key| Some(pictures::load(&store, &card, width));
+            cards.into_iter().map(load).collect()
+        };
+        let details = Details::new(
+            &view,
+            Stage::Shop,
+            &settings,
+            &data.cards,
+            Some(hovered),
+            load,
+            1.0,
+        )
+        .unwrap()
+        .draw(&painter)
+        .unwrap();
+        let place = layout::opponent(area, hovered, (details.width, details.height));
+        picture.add(&details, place.x, place.y);
+    }
+    picture.save("opponents");
 }
 
 /// Draws both panels with real statistics from the cache, as they would sit on the screen.

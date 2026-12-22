@@ -11,7 +11,9 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+bg-card-db.workspace = true
 bg-log-watcher.workspace = true
+bg-state-engine.workspace = true
 bo-core.workspace = true
 bo-data.workspace = true
 bo-mem.workspace = true

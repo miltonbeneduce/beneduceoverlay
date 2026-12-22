@@ -4,7 +4,7 @@
 
 use crate::{
     Bracket,
-    cards::{self, Card, Cards},
+    cards::{self, Cards, Entry},
     comps::{self, CompStats},
     heroes::{self, HeroStats},
 };
@@ -14,6 +14,7 @@ use std::{
     fs,
     io::{BufReader, Read},
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -27,12 +28,14 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 /// Far above the largest file (about 61 MB), so a broken answer cannot fill the memory.
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 /// Raised when the stored format changes, so old files are downloaded again.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 
 /// Everything the panels need, for one bracket.
 #[derive(Debug, Default)]
 pub struct Data {
     pub cards: Cards,
+    /// The same cards for the fight simulator.
+    pub sim_cards: Arc<Vec<bg_card_db::Card>>,
     pub heroes: Vec<HeroStats>,
     pub comps: Vec<CompStats>,
 }
@@ -85,8 +88,8 @@ impl Store {
     /// Parts that cannot be loaded stay empty and are listed in the returned errors.
     pub fn load(&self, bracket: Bracket) -> (Data, Vec<anyhow::Error>) {
         let mut errors = Vec::new();
-        let list: Vec<Card> = self.part("cards", CARDS_URL, &mut errors, cards::parse);
-        let cards = Cards::new(list);
+        let list: Vec<Entry> = self.part("cards", CARDS_URL, &mut errors, cards::parse);
+        let (cards, sim_cards) = Cards::split(list);
         let heroes = self.part(
             &format!("heroes-{}", bracket.0),
             &format!(
@@ -109,6 +112,7 @@ impl Store {
         };
         let data = Data {
             cards,
+            sim_cards: Arc::new(sim_cards),
             heroes,
             comps,
         };
