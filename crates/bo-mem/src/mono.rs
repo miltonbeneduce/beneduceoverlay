@@ -23,6 +23,14 @@ const LIST_ITEMS: u64 = 0x10;
 const LIST_SIZE: u64 = 0x18;
 const ARRAY_LENGTH: u64 = 0x18;
 const ARRAY_DATA: u64 = 0x20;
+const TEXT_LENGTH: u64 = 0x10;
+const TEXT_DATA: u64 = 0x14;
+// `Dictionary` keeps an array of entries: hash, next, key, value.
+const DICTIONARY_ENTRIES: u64 = 0x18;
+const DICTIONARY_ENTRY: usize = 24;
+// `Blizzard.T5.Core.Map` keeps keys and values in arrays of their own.
+const MAP_KEYS: u64 = 0x20;
+const MAP_VALUES: u64 = 0x28;
 
 // Limits that stop a changed layout from turning into an endless walk.
 const MAX_ASSEMBLIES: usize = 2_000;
@@ -30,6 +38,8 @@ const MAX_BUCKETS: u32 = 1 << 20;
 const MAX_CHAIN: usize = 10_000;
 const MAX_FIELDS: u32 = 10_000;
 const MAX_LIST: u32 = 64;
+const MAX_ARRAY: u64 = 4_096;
+const MAX_TEXT: u32 = 64;
 
 fn bytes<const N: usize>(memory: &impl Memory, address: u64) -> Result<[u8; N], Error> {
     let mut buffer = [0; N];
@@ -41,7 +51,7 @@ pub fn pointer(memory: &impl Memory, address: u64) -> Result<u64, Error> {
     bytes(memory, address).map(u64::from_le_bytes)
 }
 
-fn int(memory: &impl Memory, address: u64) -> Result<u32, Error> {
+pub fn int(memory: &impl Memory, address: u64) -> Result<u32, Error> {
     bytes(memory, address).map(u32::from_le_bytes)
 }
 
@@ -93,8 +103,14 @@ impl Runtime {
         Err(Error::Layout("assembly list"))
     }
 
-    /// Finds a class outside any namespace.
-    pub fn class(&self, memory: &impl Memory, image: &str, name: &str) -> Result<Class, Error> {
+    /// Finds a class. `namespace` is empty for the game's own classes.
+    pub fn class(
+        &self,
+        memory: &impl Memory,
+        image: &str,
+        namespace: &str,
+        name: &str,
+    ) -> Result<Class, Error> {
         let cache = self.image(memory, image)? + IMAGE_CLASS_CACHE;
         let buckets = int(memory, cache + CACHE_SIZE)?;
         if buckets == 0 || buckets > MAX_BUCKETS {
@@ -109,7 +125,7 @@ impl Runtime {
                     break;
                 }
                 if text_is(memory, pointer(memory, class + CLASS_NAME)?, name)?
-                    && text_is(memory, pointer(memory, class + CLASS_NAMESPACE)?, "")?
+                    && text_is(memory, pointer(memory, class + CLASS_NAMESPACE)?, namespace)?
                 {
                     return Ok(Class(class));
                 }
@@ -128,6 +144,15 @@ pub struct Field {
 }
 
 impl Class {
+    /// The class of an object.
+    pub fn of(memory: &impl Memory, object: u64) -> Result<Self, Error> {
+        pointer(memory, pointer(memory, object)?).map(Self)
+    }
+
+    pub fn is(self, memory: &impl Memory, name: &str) -> Result<bool, Error> {
+        text_is(memory, pointer(memory, self.0 + CLASS_NAME)?, name)
+    }
+
     pub fn field(self, memory: &impl Memory, name: &str) -> Result<Field, Error> {
         let fields = pointer(memory, self.0 + CLASS_FIELDS)?;
         let count = int(memory, self.0 + CLASS_FIELD_COUNT)?;
@@ -183,6 +208,80 @@ pub fn int_list(memory: &impl Memory, list: u64) -> Result<Vec<i32>, Error> {
         .iter()
         .map(|value| i32::from_le_bytes(*value))
         .collect())
+}
+
+/// Reads a field of an object that holds another object. Zero means null.
+pub fn object_field(memory: &impl Memory, object: u64, name: &str) -> Result<u64, Error> {
+    let field = Class::of(memory, object)?.field(memory, name)?;
+    pointer(memory, object + u64::from(field.offset))
+}
+
+/// The data of an array whose elements are `N` bytes long.
+fn array<const N: usize>(memory: &impl Memory, array: u64) -> Result<Vec<[u8; N]>, Error> {
+    if array == 0 {
+        return Ok(Vec::new());
+    }
+    let length = pointer(memory, array + ARRAY_LENGTH)?;
+    if length > MAX_ARRAY {
+        return Err(Error::Layout("array"));
+    }
+    let mut data = vec![0; length as usize * N];
+    memory.read(array + ARRAY_DATA, &mut data)?;
+    Ok(data.as_chunks().0.to_vec())
+}
+
+/// The objects a `Dictionary` with object keys holds.
+pub fn dictionary_values(memory: &impl Memory, dictionary: u64) -> Result<Vec<u64>, Error> {
+    let entries = pointer(memory, dictionary + DICTIONARY_ENTRIES)?;
+    Ok(array::<DICTIONARY_ENTRY>(memory, entries)?
+        .iter()
+        .filter_map(|entry| entry.last_chunk().map(|value| u64::from_le_bytes(*value)))
+        .filter(|value| *value != 0)
+        .collect())
+}
+
+/// The objects a `Map` holds, whatever its keys are.
+pub fn map_values(memory: &impl Memory, map: u64) -> Result<Vec<u64>, Error> {
+    let mut values = map_slots(memory, map)?;
+    values.retain(|value| *value != 0);
+    Ok(values)
+}
+
+/// The keys and objects of a `Map` with numbers as keys.
+pub fn int_map(memory: &impl Memory, map: u64) -> Result<Vec<(i32, u64)>, Error> {
+    let keys = array(memory, pointer(memory, map + MAP_KEYS)?)?;
+    let values = map_slots(memory, map)?;
+    Ok(keys
+        .into_iter()
+        .map(i32::from_le_bytes)
+        .zip(values)
+        .filter(|(_, value)| *value != 0)
+        .collect())
+}
+
+fn map_slots(memory: &impl Memory, map: u64) -> Result<Vec<u64>, Error> {
+    let values = array(memory, pointer(memory, map + MAP_VALUES)?)?;
+    Ok(values.into_iter().map(u64::from_le_bytes).collect())
+}
+
+/// Reads a short text. Zero gives an empty one.
+pub fn text(memory: &impl Memory, address: u64) -> Result<String, Error> {
+    if address == 0 {
+        return Ok(String::new());
+    }
+    let length = int(memory, address + TEXT_LENGTH)?;
+    if length > MAX_TEXT {
+        return Err(Error::Layout("text"));
+    }
+    let mut data = vec![0; length as usize * 2];
+    memory.read(address + TEXT_DATA, &mut data)?;
+    let units: Vec<u16> = data
+        .as_chunks()
+        .0
+        .iter()
+        .map(|unit| u16::from_le_bytes(*unit))
+        .collect();
+    Ok(String::from_utf16_lossy(&units))
 }
 
 /// Address of a function exported by a loaded 64-bit module.

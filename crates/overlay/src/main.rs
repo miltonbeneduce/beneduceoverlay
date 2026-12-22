@@ -5,12 +5,15 @@ mod canvas;
 mod comps;
 mod counters;
 mod heroes;
+mod history;
 mod lobby;
 mod odds;
 mod opponents;
 mod pictures;
 #[cfg(test)]
 mod preview;
+mod profile;
+mod session;
 mod source;
 mod stats;
 mod tray;

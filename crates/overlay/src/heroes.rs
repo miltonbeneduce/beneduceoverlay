@@ -20,6 +20,8 @@ use bo_data::{
 pub struct Heroes {
     /// Name and statistics, from left to right.
     columns: Vec<(String, Option<Rating>)>,
+    /// The player's own results with each hero, empty if there are none.
+    own: Vec<String>,
     caption: String,
     accent: [f32; 3],
     scale: f32,
@@ -27,12 +29,14 @@ pub struct Heroes {
 
 impl Heroes {
     /// `None` means the panel should be hidden. `lobby` is empty while the types are unknown.
+    /// `own` gives the player's own games and average place with a hero.
     pub fn new(
         view: &MatchView,
         stage: Stage,
         settings: &Settings,
         data: &Data,
         lobby: &[Tribe],
+        own: impl Fn(&str) -> Option<(u32, f64)>,
         scale: f32,
     ) -> Option<Self> {
         if stage != Stage::HeroPick || !settings.panels.heroes || view.offered.is_empty() {
@@ -47,7 +51,13 @@ impl Heroes {
             let name = data.cards.get(hero).map(|card| card.name.clone());
             (name.unwrap_or_default(), ratings.get(hero))
         });
+        let own = |id: &String| match own(id) {
+            Some((1, place)) => format!("You: {place:.0} in 1 game"),
+            Some((games, average)) => format!("You: {average:.2} average in {games} games"),
+            None => String::new(),
+        };
         Some(Self {
+            own: view.offered.iter().map(own).collect(),
             columns: columns.collect(),
             caption: caption(settings, lobby),
             accent: settings.accent_rgb(),
@@ -64,11 +74,20 @@ impl Heroes {
             color,
         };
         let [r, g, b] = self.accent;
-        let (pitch, column, height) = (px(HERO_PITCH), px(232.0), px(150.0));
+        // One more line if the player has played any of these heroes.
+        let extra = if self.own.iter().any(|own| !own.is_empty()) {
+            17.0
+        } else {
+            0.0
+        };
+        let (pitch, column, height) = (px(HERO_PITCH), px(232.0), px(150.0 + extra));
         let caption = text(self.caption.clone(), 12.0, 400, MUTED);
         let caption_width = painter.measure(&caption)? + px(24.0);
         let width = (pitch * self.columns.len() as f32).max(caption_width);
-        let bitmap = Bitmap::new(width.ceil() as i32, px(150.0 + 6.0 + 24.0).ceil() as i32)?;
+        let bitmap = Bitmap::new(
+            width.ceil() as i32,
+            px(150.0 + extra + 6.0 + 24.0).ceil() as i32,
+        )?;
         // All heroes share one scale, so their bars can be compared.
         let highest = self
             .columns
@@ -93,6 +112,10 @@ impl Heroes {
                 )?;
                 let name = painter.fit(text(name.clone(), 13.0, 600, TEXT), right - inner)?;
                 painter.text(&name, inner, px(8.0), px(26.0))?;
+                if let Some(own) = self.own.get(index).filter(|own| !own.is_empty()) {
+                    let own = text(own.clone(), 12.0, 600, [r, g, b, 1.0]);
+                    painter.text(&own, inner, px(144.0), px(162.0))?;
+                }
                 let Some(rating) = rating else {
                     let none = text("No statistics yet".into(), 13.0, 400, MUTED);
                     painter.text(&none, inner, px(32.0), px(62.0))?;
@@ -147,13 +170,18 @@ impl Heroes {
             painter.panel(
                 Rect {
                     x: left as i32,
-                    y: px(156.0) as i32,
+                    y: px(156.0 + extra) as i32,
                     width: caption_width as i32,
                     height: px(24.0) as i32,
                 },
                 px(6.0),
             )?;
-            painter.text(&caption, left + px(12.0), px(156.0), px(180.0))
+            painter.text(
+                &caption,
+                left + px(12.0),
+                px(156.0 + extra),
+                px(180.0 + extra),
+            )
         })?;
         Ok(bitmap)
     }

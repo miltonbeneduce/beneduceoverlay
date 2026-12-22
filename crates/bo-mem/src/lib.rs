@@ -42,15 +42,20 @@ impl std::error::Error for Error {}
 /// Reads values from one running game.
 pub struct Reader<M> {
     memory: M,
+    runtime: Runtime,
     game_state: Class,
 }
 
 impl<M: Memory> Reader<M> {
     /// `mono_base` is where the Mono runtime is loaded in the game process.
     pub fn new(memory: M, mono_base: u64) -> Result<Self, Error> {
-        let game_state =
-            Runtime::attach(&memory, mono_base)?.class(&memory, "Assembly-CSharp", "GameState")?;
-        Ok(Self { memory, game_state })
+        let runtime = Runtime::attach(&memory, mono_base)?;
+        let game_state = runtime.class(&memory, "Assembly-CSharp", "", "GameState")?;
+        Ok(Self {
+            memory,
+            runtime,
+            game_state,
+        })
     }
 
     /// The minion types in this lobby as Hearthstone's own race numbers.
@@ -70,6 +75,61 @@ impl<M: Memory> Reader<M> {
         }
         let races = mono::int_list(&self.memory, list)?;
         Ok((!races.is_empty()).then_some(races))
+    }
+
+    /// The player's own Solo rating. `None` while the game has not received it yet.
+    pub fn rating(&self) -> Result<Option<i32>, Error> {
+        let memory = &self.memory;
+        let manager = self.runtime.class(
+            memory,
+            "Blizzard.T5.ServiceLocator",
+            "Blizzard.T5.Services",
+            "ServiceManager",
+        )?;
+        let locator = manager.static_pointer(memory, "s_runtimeServices")?;
+        if locator == 0 {
+            return Ok(None);
+        }
+        let services = mono::object_field(memory, locator, "m_services")?;
+        for info in mono::dictionary_values(memory, services)? {
+            let service = mono::object_field(memory, info, "<Service>k__BackingField")?;
+            if service == 0 || !Class::of(memory, service)?.is(memory, "NetCache")? {
+                continue;
+            }
+            let cache = mono::object_field(memory, service, "m_netCache")?;
+            for item in mono::map_values(memory, cache)? {
+                let class = Class::of(memory, item)?;
+                if class.is(memory, "NetCacheBaconRatingInfo")? {
+                    let field = class.field(memory, "<Rating>k__BackingField")?;
+                    let rating = mono::int(memory, item + u64::from(field.offset))?;
+                    return Ok(i32::try_from(rating).ok());
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Seat and name of everyone in the lobby, as the game shows them on the leaderboard.
+    pub fn players(&self) -> Result<Vec<(u8, String)>, Error> {
+        let memory = &self.memory;
+        let state = self.game_state.static_pointer(memory, "s_instance")?;
+        if state == 0 {
+            return Ok(Vec::new());
+        }
+        let map = mono::object_field(memory, state, "m_playerInfoMap")?;
+        if map == 0 {
+            return Ok(Vec::new());
+        }
+        let mut players = Vec::new();
+        for (seat, info) in mono::int_map(memory, map)? {
+            let name = mono::text(memory, mono::object_field(memory, info, "m_name")?)?;
+            if let Ok(seat) = u8::try_from(seat)
+                && !name.is_empty()
+            {
+                players.push((seat, name));
+            }
+        }
+        Ok(players)
     }
 }
 
@@ -188,6 +248,147 @@ mod tests {
         assert_eq!(races(game(&[15, 24, 18])), Ok(Some(vec![15, 24, 18])));
     }
 
+    /// Adds a class to the made-up game, with fields at the given offsets.
+    fn class(fake: &mut Fake, class: u64, name: &str, fields: &[(&str, u32)]) {
+        fake.pointer(class + 0x48, class + 0x200);
+        fake.text(class + 0x200, name);
+        fake.pointer(class + 0x98, class + 0x400);
+        fake.int(class + 0x100, fields.len() as u32);
+        for (index, (name, offset)) in fields.iter().enumerate() {
+            let (field, text) = (index as u64 * 0x20, index as u64 * 0x80);
+            fake.pointer(class + 0x408 + field, class + 0x800 + text);
+            fake.text(class + 0x800 + text, name);
+            fake.int(class + 0x418 + field, *offset);
+        }
+    }
+
+    /// Adds an object, whose first pointer leads to its class.
+    fn object(fake: &mut Fake, object: u64, class: u64) {
+        fake.pointer(object, class + 0xF00);
+        fake.pointer(class + 0xF00, class);
+    }
+
+    fn array(fake: &mut Fake, array: u64, length: u64, data: &[u8]) {
+        fake.pointer(array + 0x18, length);
+        fake.put(array + 0x20, data);
+    }
+
+    fn bytes(values: &[u64]) -> Vec<u8> {
+        values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect()
+    }
+
+    /// The made-up game, with a rating and two named players.
+    fn profile() -> Fake {
+        let mut fake = game(&[15]);
+        // A second assembly with the service manager.
+        fake.pointer(0x3008, 0x3100);
+        fake.pointer(0x3100, 0x4400);
+        fake.pointer(0x3108, 0);
+        fake.pointer(0x4410, 0x4500);
+        fake.text(0x4500, "Blizzard.T5.ServiceLocator");
+        fake.pointer(0x4460, 0x5800);
+        fake.int(0x5800 + 0x4D0 + 0x18, 1);
+        fake.pointer(0x5800 + 0x4D0 + 0x20, 0x6100);
+        fake.pointer(0x6100, 0x2_0000);
+        class(
+            &mut fake,
+            0x2_0000,
+            "ServiceManager",
+            &[("s_runtimeServices", 0)],
+        );
+        fake.pointer(0x2_0050, 0x2_0300);
+        fake.text(0x2_0300, "Blizzard.T5.Services");
+        fake.pointer(0x2_0108, 0);
+        fake.int(0x2_005C, 0);
+        fake.pointer(0x2_00D0, 0x2_0F40);
+        fake.pointer(0x2_0F48, 0x2_0F60);
+        fake.pointer(0x2_0F60 + 0x48, 0x2_0FC0);
+        fake.pointer(0x2_0FC0, 0x9_0000);
+        // The locator with two services; the second is the wanted one.
+        class(
+            &mut fake,
+            0x3_0000,
+            "ServiceLocator",
+            &[("m_services", 0x10)],
+        );
+        object(&mut fake, 0x9_0000, 0x3_0000);
+        fake.pointer(0x9_0010, 0x9_0100);
+        fake.pointer(0x9_0118, 0x9_0200);
+        let entries = [0, 1, 0x9_0300, 0, 0, 0, 0, 1, 0x9_0400];
+        array(&mut fake, 0x9_0200, 3, &bytes(&entries));
+        class(
+            &mut fake,
+            0x4_0000,
+            "ServiceInfo",
+            &[("<Service>k__BackingField", 0x20)],
+        );
+        class(&mut fake, 0x5_0000, "Other", &[]);
+        class(&mut fake, 0x6_0000, "NetCache", &[("m_netCache", 0x10)]);
+        for (info, service, service_class) in [
+            (0x9_0300, 0x9_0500, 0x5_0000),
+            (0x9_0400, 0x9_0600, 0x6_0000),
+        ] {
+            object(&mut fake, info, 0x4_0000);
+            fake.pointer(info + 0x20, service);
+            object(&mut fake, service, service_class);
+        }
+        fake.pointer(0x9_0610, 0x9_0700);
+        fake.pointer(0x9_0728, 0x9_0800);
+        array(&mut fake, 0x9_0800, 3, &bytes(&[0x9_0500, 0, 0x9_0900]));
+        class(
+            &mut fake,
+            0x7_0000,
+            "NetCacheBaconRatingInfo",
+            &[("<Rating>k__BackingField", 0x10)],
+        );
+        object(&mut fake, 0x9_0900, 0x7_0000);
+        fake.int(0x9_0910, 4568);
+        // The players of the current match.
+        fake.int(0x8000 + 0x100, 3);
+        fake.pointer(0x9000 + 0x48, 0x9C00);
+        fake.text(0x9C00, "m_playerInfoMap");
+        fake.int(0x9000 + 0x58, 0x130);
+        object(&mut fake, 0xC000, 0x8000);
+        fake.pointer(0xC130, 0x9_1000);
+        fake.pointer(0x9_1020, 0x9_1100);
+        fake.pointer(0x9_1028, 0x9_1200);
+        array(
+            &mut fake,
+            0x9_1100,
+            3,
+            &[3, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0],
+        );
+        array(&mut fake, 0x9_1200, 3, &bytes(&[0x9_1300, 0, 0x9_1400]));
+        class(&mut fake, 0xA_0000, "SharedPlayerInfo", &[("m_name", 0x18)]);
+        for (info, text, name) in [(0x9_1300, 0x9_1500, "Ann"), (0x9_1400, 0x9_1600, "Žofie")] {
+            object(&mut fake, info, 0xA_0000);
+            fake.pointer(info + 0x18, text);
+            let units: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            fake.int(text + 0x10, units.len() as u32 / 2);
+            fake.put(text + 0x14, &units);
+        }
+        fake
+    }
+
+    #[test]
+    fn reads_rating_and_players() {
+        let reader = Reader::new(profile(), BASE).unwrap();
+        assert_eq!(reader.rating(), Ok(Some(4568)));
+        let players = vec![(3, "Ann".to_owned()), (8, "Žofie".to_owned())];
+        assert_eq!(reader.players(), Ok(players));
+        assert_eq!(reader.lobby_races(), Ok(Some(vec![15])));
+        // Nothing is known before the game has logged in or outside a match.
+        let mut fake = profile();
+        fake.pointer(0x2_0FC0, 0);
+        fake.pointer(INSTANCE_SLOT, 0);
+        let reader = Reader::new(fake, BASE).unwrap();
+        assert_eq!(reader.rating(), Ok(None));
+        assert_eq!(reader.players(), Ok(Vec::new()));
+    }
+
     #[test]
     fn nothing_to_read_outside_a_match() {
         assert_eq!(races(game(&[])), Ok(None));
@@ -217,6 +418,14 @@ mod tests {
             let mut fake = complete.clone();
             fake.0.remove(address);
             let _ = races(fake);
+        }
+        let complete = profile();
+        for address in complete.0.keys() {
+            let mut fake = complete.clone();
+            fake.0.remove(address);
+            if let Ok(reader) = Reader::new(fake, BASE) {
+                let _ = (reader.rating(), reader.players());
+            }
         }
     }
 }

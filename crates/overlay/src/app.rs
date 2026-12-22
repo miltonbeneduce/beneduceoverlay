@@ -6,11 +6,14 @@ use crate::{
     comps::{Click, Comps, Large},
     counters::Counters,
     heroes::{Heroes, names},
+    history::History,
     lobby::Lobby,
     odds::{LuckPanel, OddsPanel, Simulator},
     opponents::{self, Details, Labels},
     pictures::{Pictures, User},
-    source::{self, Shared},
+    profile::Profile,
+    session::Session,
+    source::{self, Latest, Shared},
     stats::Stats,
     tray::{self, Command, Menu, Tray, WM_TRAY},
     window::{self, GameState, GameWindow, Panel},
@@ -24,11 +27,11 @@ use bo_core::{
     settings::{self, Settings},
     tribe::Tribe,
 };
-use bo_data::cards::Cards;
+use bo_data::{cards::Cards, store::Data};
 use std::{
     cell::RefCell,
     path::PathBuf,
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 use windows::{
@@ -81,6 +84,9 @@ struct App {
     labels: Slot<Labels>,
     opponent: Slot<Details>,
     simulator: Simulator,
+    session: Slot<Session>,
+    history: History,
+    profile: Profile,
     stats: Stats,
     lobby: Lobby,
     pictures: Pictures,
@@ -166,10 +172,17 @@ pub fn run(options: Options) -> Result<()> {
     };
 
     if let Some(path) = &settings_path
-        && settings.read_memory.is_none()
         && !replaying
+        && (settings.read_memory.is_none() || settings.read_rating.is_none())
     {
-        settings.read_memory = Some(ask_memory());
+        if settings.read_memory.is_none() {
+            settings.read_memory = Some(ask_memory(Reading::Everything));
+            settings.read_rating = settings.read_memory;
+        } else {
+            // Agreed to the lobby types before there was more to read.
+            settings.read_rating =
+                Some(settings.read_memory == Some(true) && ask_memory(Reading::Ratings));
+        }
         settings.save(path).context("cannot save settings")?;
     }
 
@@ -178,6 +191,7 @@ pub fn run(options: Options) -> Result<()> {
     let wake = move || post(target, WM_UPDATE);
     let shared = Shared::new();
     let stats = Stats::new(wake);
+    let (history, history_problem) = History::new(replaying);
     stats.load(settings.bracket);
     let app = App {
         hwnd,
@@ -196,6 +210,9 @@ pub fn run(options: Options) -> Result<()> {
         labels: Slot::new(false)?,
         opponent: Slot::new(false)?,
         simulator: Simulator::new(wake),
+        session: Slot::new(false)?,
+        history,
+        profile: Profile::new(wake),
         stats,
         lobby: Lobby::new(wake),
         pictures: Pictures::new(wake),
@@ -210,6 +227,10 @@ pub fn run(options: Options) -> Result<()> {
             .notify(&format!("Using default settings. {problem}"));
     }
 
+    if let Some(problem) = history_problem {
+        app.tray.notify(&problem);
+    }
+
     if let Some(path) = options.replay {
         source::replay(path, options.speed, shared, wake, move |result| {
             if let Err(error) = result {
@@ -219,6 +240,7 @@ pub fn run(options: Options) -> Result<()> {
         });
     } else {
         check_logging(&app.tray);
+        source::follow_scene(shared.clone(), wake);
         source::follow_live(shared, wake);
     }
 
@@ -276,17 +298,44 @@ fn create_window() -> Result<HWND> {
     }
 }
 
+/// What the user is asked to allow.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    Everything,
+    Types,
+    Ratings,
+}
+
 /// Explains the risk and returns the user's choice. "No" is the default button.
-fn ask_memory() -> bool {
-    let text = "Hearthstone does not write the lobby's minion types to its log. \
-        BeneduceOverlay can read them from the game's memory instead.\n\n\
-        It only reads and never changes anything in the game. Still, Blizzard's rules do not \
-        allow programs that read the game's memory. We know of no bans for overlays like this, \
-        but the risk is not zero and it is yours.\n\n\
-        If you choose No, everything still works. The types are then worked out from Bob's shop \
-        during the first turns, or you can pick them in the tray menu.\n\n\
-        You can change this in the tray menu at any time.\n\n\
-        Read the lobby's minion types from memory?";
+fn ask_memory(reading: Reading) -> bool {
+    let what = match reading {
+        Reading::Everything => {
+            "the lobby's minion types, your rating, and the names of the players in your lobby \
+             (to look up their rating on Blizzard's public leaderboard)"
+        }
+        Reading::Types => "the lobby's minion types",
+        Reading::Ratings => {
+            "your rating, and the names of the players in your lobby (to look up their rating on \
+             Blizzard's public leaderboard)"
+        }
+    };
+    let without = match reading {
+        Reading::Ratings => "Your rating and that of your opponents is then not shown.",
+        _ => {
+            "The types are then worked out from Bob's shop during the first turns, or you can pick \
+             them in the tray menu. Ratings are not shown."
+        }
+    };
+    let text = format!(
+        "Hearthstone does not write everything to its log. BeneduceOverlay can read this from the \
+         game's memory instead: {what}.\n\n\
+         It only reads and never changes anything in the game, and nothing it reads leaves this \
+         PC. Still, Blizzard's rules do not allow programs that read the game's memory. We know of \
+         no bans for overlays like this, but the risk is not zero and it is yours.\n\n\
+         If you choose No, everything else still works. {without}\n\n\
+         You can change this in the tray menu at any time.\n\n\
+         Allow reading this from memory?"
+    );
     // SAFETY: both strings are valid and null-terminated.
     let answer = unsafe {
         MessageBoxW(
@@ -372,7 +421,23 @@ impl App {
         let data = self.stats.get();
         // Also while the game is minimised, so no fight is missed.
         self.simulator.follow(&latest.view, &data.sim_cards);
+        let quiet = if self.replaying {
+            Duration::ZERO
+        } else {
+            latest.last_line.elapsed()
+        };
+        let stage = if self.game_seen.is_none() && latest.view.log_complete {
+            // The game was closed right after the match, and this program is about to follow.
+            Stage::GameOver
+        } else {
+            latest.view.stage_after(quiet)
+        };
+        let lobby = self
+            .lobby
+            .tribes(&latest.view, self.may_read_memory(), &data.cards);
+        let session = self.record(&latest, stage, &lobby, &data);
         let Some(game) = game else {
+            self.session.panel.hide();
             self.counters.panel.hide();
             self.heroes.panel.hide();
             self.comps.panel.hide();
@@ -383,24 +448,33 @@ impl App {
             self.opponent.panel.hide();
             return Ok(());
         };
-        let (now, quiet) = if self.replaying {
-            (latest.clock, Duration::ZERO)
+        let now = if self.replaying {
+            latest.clock
         } else {
-            (local_time_ms(), latest.last_line.elapsed())
+            local_time_ms()
         };
         let scale = layout::scale(game.area, self.settings.scale);
-        let stage = latest.view.stage_after(quiet);
         // APM changes with every tick of the clock, so only look at whole seconds.
         let now = now / 1000 * 1000;
         if stage == Stage::HeroPick && self.checked_match != Some(latest.view.id) {
             self.checked_match = Some(latest.view.id);
             self.stats.load(self.settings.bracket);
         }
-        let lobby = self
-            .lobby
-            .tribes(&latest.view, self.may_read_memory(), &data.cards);
 
         let painter = &self.painter;
+        self.session.update(
+            Session::new(
+                stage,
+                latest.on_screen,
+                &self.settings,
+                &data.cards,
+                &session,
+                self.profile.rating(),
+                scale,
+            ),
+            |content| content.draw(painter),
+            |size| layout::counters(game.area, size, scale),
+        )?;
         let counters = Counters::new(&latest.view, stage, &self.settings, now, scale);
         let no_counters = counters.is_none();
         self.counters.update(
@@ -422,8 +496,17 @@ impl App {
         )?;
         self.show_opponents(&latest.view, stage, &data.cards, game, scale)?;
         let painter = &self.painter;
+        let own = |hero: &str| self.history.hero(hero).map(|own| (own.games, own.place));
         self.heroes.update(
-            Heroes::new(&latest.view, stage, &self.settings, &data, &lobby, scale),
+            Heroes::new(
+                &latest.view,
+                stage,
+                &self.settings,
+                &data,
+                &lobby,
+                own,
+                scale,
+            ),
             |content| content.draw(painter),
             |size| layout::heroes(game.area, size, scale),
         )?;
@@ -458,6 +541,34 @@ impl App {
         )
     }
 
+    /// Saves finished matches and returns those of this session.
+    fn record(
+        &mut self,
+        latest: &Latest,
+        stage: Stage,
+        lobby: &[Tribe],
+        data: &Arc<Data>,
+    ) -> Arc<Vec<bo_store::Game>> {
+        if !self.replaying && self.settings.read_rating == Some(true) && self.game_seen.is_some() {
+            self.profile.follow(&latest.view, stage);
+            self.profile.load_ranks(latest.region.as_deref());
+        }
+        let target = self.hwnd.0 as isize;
+        self.history.import(data, move || post(target, WM_UPDATE));
+        let now = local_time();
+        self.history.follow(
+            &latest.view,
+            stage,
+            &now,
+            lobby,
+            data,
+            |round| Some((*self.simulator.odds(&latest.view, round)??).clone()),
+            self.profile.rating(),
+            self.profile.settling(),
+        );
+        self.history.session(&now)
+    }
+
     fn show_opponents(
         &mut self,
         view: &MatchView,
@@ -481,8 +592,9 @@ impl App {
             .filter(|_| game.foreground)
             .and_then(|mouse| layout::leaderboard_place(game.area, mouse));
         let load = |cards| self.pictures.get(User::Opponent, cards);
+        let rank = |seat| self.profile.rank(view, seat);
         self.opponent.update(
-            Details::new(view, stage, &self.settings, cards, place, load, scale),
+            Details::new(view, stage, &self.settings, cards, place, rank, load, scale),
             |content| content.draw(painter),
             |size| layout::opponent(game.area, place.unwrap_or(1), size),
         )
@@ -587,6 +699,8 @@ impl App {
             Command::Tribe(tribe) => self.lobby.toggle(&self.shared.get().view, tribe),
             Command::DetectTribes => self.lobby.clear_manual(),
             Command::ReadMemory(allowed) => self.settings.read_memory = Some(allowed),
+            Command::ReadRating(allowed) => self.settings.read_rating = Some(allowed),
+            Command::ToggleSession => self.settings.panels.session ^= true,
             Command::ToggleBackground => self.settings.hide_in_background ^= true,
             Command::OpenSettings => {}
             Command::Quit => {
@@ -619,6 +733,16 @@ impl App {
     }
 }
 
+/// Local date and time as `2026-12-22 23:27:00`.
+fn local_time() -> String {
+    // SAFETY: no arguments.
+    let now = unsafe { GetLocalTime() };
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond
+    )
+}
+
 fn local_time_ms() -> u32 {
     // SAFETY: no arguments.
     let now = unsafe { GetLocalTime() };
@@ -634,7 +758,12 @@ fn open_menu(hwnd: HWND) {
     match tray::menu(hwnd, &menu) {
         Ok(Some(command)) => {
             // Switching it on needs the same informed choice as on the first start.
-            if command == Command::ReadMemory(true) && !ask_memory() {
+            let reading = match command {
+                Command::ReadMemory(true) => Some(Reading::Types),
+                Command::ReadRating(true) => Some(Reading::Ratings),
+                _ => None,
+            };
+            if reading.is_some_and(|reading| !ask_memory(reading)) {
                 return;
             }
             with_app(|app| app.command(command));

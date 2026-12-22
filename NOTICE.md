@@ -54,3 +54,4 @@ Downloaded at run time and not part of this repository:
 - Card data and artwork: [HearthstoneJSON](https://hearthstonejson.com). The artwork belongs to
   Blizzard Entertainment, Inc.
 - Hero and comp statistics: [Firestone](https://www.firestoneapp.com)
+- Leaderboard: [Blizzard Entertainment](https://hearthstone.blizzard.com/en-us/community/leaderboards)

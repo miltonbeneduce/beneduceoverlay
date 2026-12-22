@@ -15,6 +15,10 @@ Status: early development. Working today:
   the odds promised in this match
 - **Opponents**: tavern tier and main minion type beside each portrait on the leaderboard. Hold the
   mouse on a portrait to see their triples and the board from your last fight against them
+- **Session recap** on the Battlegrounds screen: rating, places, average and luck since your last
+  break of three hours
+- **History** of every match with both boards, odds and result of each fight. It includes matches
+  from the logs Hearthstone still keeps, and shows your own average with a hero while picking
 - Turn counter and actions-per-minute counter
 
 Every panel can be switched off in the tray menu.
@@ -41,15 +45,19 @@ It reads the log file Hearthstone writes. It never sends input to the game, inje
 network traffic or skips combat. Blizzard does not officially approve any tracker, so use is at your
 own risk.
 
-**Memory reading is optional.** The log does not contain the lobby's minion types. On the first start
-the overlay asks whether it may read them from the game's memory. It opens the game with query and
-read rights only, just until the types are known. This raises the risk, because Blizzard's rules do
-not allow programs that read the game's memory. Without it, the types are worked out from Bob's shop
-or picked by hand in the tray menu.
+**Memory reading is optional.** The log does not contain the lobby's minion types, your rating or the
+names of your opponents. On the first start the overlay asks whether it may read them from the
+game's memory. It opens the game with query and read rights only, and just for the moment of each
+read. This raises the risk, because Blizzard's rules do not allow programs that read the game's
+memory. Without it, the types are worked out from Bob's shop or picked by hand in the tray menu, and
+ratings are not shown. Types and ratings can be switched off separately.
 
 **Network.** It downloads card data and pictures from [HearthstoneJSON](https://hearthstonejson.com) and
-statistics from [Firestone](https://www.firestoneapp.com), at most every 8 hours (pictures only once), and keeps them in
-`%LOCALAPPDATA%\BeneduceOverlay\cache`. Nothing about you or your matches is uploaded.
+statistics from [Firestone](https://www.firestoneapp.com), at most every 8 hours (pictures only
+once), and keeps them in `%LOCALAPPDATA%\BeneduceOverlay\cache`. If your rating is close enough to
+[Blizzard's public leaderboard](https://hearthstone.blizzard.com/en-us/community/leaderboards) that
+an opponent may be on it, it downloads that list once a day and looks the names up on this PC. Nothing
+about you or your matches is uploaded. The history stays in `%APPDATA%\BeneduceOverlay\history.db`.
 
 ## How the statistics are worked out
 
@@ -69,8 +77,8 @@ statistics from [Firestone](https://www.firestoneapp.com), at most every 8 hours
 ## Check
 
 ```powershell
-cargo fmt --check -p bo-core -p bo-data -p bo-mem -p overlay
-cargo clippy -p bo-core -p bo-data -p bo-mem -p overlay --all-targets --no-deps -- -D warnings
+cargo fmt --check -p bo-core -p bo-data -p bo-mem -p bo-store -p overlay
+cargo clippy -p bo-core -p bo-data -p bo-mem -p bo-store -p overlay --all-targets --no-deps -- -D warnings
 cargo test --workspace
 ```
 

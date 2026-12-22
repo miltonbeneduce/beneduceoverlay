@@ -64,18 +64,10 @@ enum Answer {
 
 impl Store {
     pub fn new(folder: PathBuf) -> Self {
-        let tls = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::NativeTls)
-            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-            .build();
-        let agent = ureq::Agent::config_builder()
-            .tls_config(tls)
-            .https_only(true)
-            .timeout_global(Some(TIMEOUT))
-            .user_agent("battlegrounds-overlay")
-            .build()
-            .into();
-        Self { folder, agent }
+        Self {
+            folder,
+            agent: agent(),
+        }
     }
 
     /// `%LOCALAPPDATA%\BeneduceOverlay\cache`
@@ -186,7 +178,22 @@ impl Store {
     }
 }
 
-fn now() -> u64 {
+/// Asks servers with a general name, so nothing about the player is sent.
+pub fn agent() -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
+    ureq::Agent::config_builder()
+        .tls_config(tls)
+        .https_only(true)
+        .timeout_global(Some(TIMEOUT))
+        .user_agent("battlegrounds-overlay")
+        .build()
+        .into()
+}
+
+pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |time| time.as_secs())
@@ -246,7 +253,7 @@ fn save(file: &Path, content: &impl Serialize) -> Result<()> {
 }
 
 /// Writes next to the old file first, so a crash never leaves half a file.
-fn replace(file: &Path, content: &[u8]) -> Result<()> {
+pub fn replace(file: &Path, content: &[u8]) -> Result<()> {
     let folder = file.parent().context("cache file without a folder")?;
     fs::create_dir_all(folder)?;
     let part = file.with_extension("part");

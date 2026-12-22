@@ -12,7 +12,10 @@ use bo_core::{
     layout::{LEADERBOARD_PITCH, LEADERBOARD_TILE, SEATS},
     settings::Settings,
 };
-use bo_data::cards::{Cards, base_hero};
+use bo_data::{
+    cards::{Cards, base_hero},
+    ranks::Rank,
+};
 use std::{collections::BTreeMap, sync::Arc};
 
 /// Width of the labels, in layout units.
@@ -130,6 +133,7 @@ pub struct Details {
     name: String,
     opponent: Opponent,
     main: Option<&'static str>,
+    rank: Option<Rank>,
     turn: u32,
     /// Names, for as long as a picture is missing.
     names: Vec<String>,
@@ -139,6 +143,7 @@ pub struct Details {
 }
 
 impl Details {
+    #[allow(clippy::too_many_arguments)]
     /// `place` is where the mouse is on the leaderboard. `None` means the panel should be hidden.
     pub fn new(
         view: &MatchView,
@@ -146,6 +151,7 @@ impl Details {
         settings: &Settings,
         cards: &Cards,
         place: Option<u8>,
+        rank: impl FnOnce(u8) -> Option<Rank>,
         pictures: impl FnOnce(Vec<Key>) -> Vec<Option<Arc<Art>>>,
         scale: f32,
     ) -> Option<Self> {
@@ -172,6 +178,7 @@ impl Details {
                 .seen
                 .as_ref()
                 .and_then(|board| main_type(board, cards)),
+            rank: rank(opponent.seat),
             opponent: opponent.clone(),
             turn: view.turn,
             names,
@@ -194,6 +201,9 @@ impl Details {
             triples => format!("{triples} triples"),
         });
         facts.extend(self.main.map(str::to_owned));
+        if let Some(Rank { rank, rating }) = self.rank {
+            facts.push(format!("{rating} MMR, #{rank}"));
+        }
         facts.join("  ·  ")
     }
 
@@ -365,7 +375,20 @@ pub mod tests {
                 asked = wanted;
                 vec![None; asked.len()]
             };
-            Details::new(&view, Stage::Shop, &settings, &cards, place, pictures, 1.0)
+            let rank = |seat| {
+                let rating = 9_886;
+                (seat == 2).then_some(Rank { rank: 976, rating })
+            };
+            Details::new(
+                &view,
+                Stage::Shop,
+                &settings,
+                &cards,
+                place,
+                rank,
+                pictures,
+                1.0,
+            )
         };
         let first = details(Some(1)).unwrap();
         assert_eq!(first.name, "Hero A");
@@ -374,6 +397,7 @@ pub mod tests {
         assert_eq!(first.draw(&painter).unwrap().width, 348);
         let second = details(Some(2)).unwrap();
         assert!(second.facts().starts_with("Defeated"));
+        assert!(second.facts().ends_with("9886 MMR, #976"));
         assert_eq!(second.seen(), "You have not fought them yet");
         second.draw(&painter).unwrap();
         assert!(details(Some(1)).is_some() && details(Some(5)).is_none());

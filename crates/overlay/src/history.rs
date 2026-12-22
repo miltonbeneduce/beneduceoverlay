@@ -1,0 +1,170 @@
+//! Saves finished matches and keeps what the panels show of them.
+
+use bg_log_watcher::discover_logs;
+use bo_core::{
+    game::{MatchView, Stage},
+    tribe::Tribe,
+};
+use bo_data::{cards::base_hero, odds::Odds, store::Data};
+use bo_store::{
+    Average, Extra, Game, Store, default_path,
+    import::{import, summary},
+};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+};
+
+/// A longer break starts a new session.
+const SESSION_HOURS: f64 = 3.0;
+
+pub struct History {
+    /// `None` during a replay, or if the file cannot be used.
+    store: Option<Store>,
+    path: PathBuf,
+    /// Set by the import when there are new matches.
+    changed: Arc<AtomicBool>,
+    importing: bool,
+    /// The match that was saved last.
+    saved: Option<u64>,
+    /// Match and rating when it began.
+    before: Option<(u64, i32)>,
+    /// Key and rating before the match whose new rating is still missing.
+    unsettled: Option<(String, i32)>,
+    session: Arc<Vec<Game>>,
+    heroes: Arc<Vec<Average>>,
+}
+
+impl History {
+    pub fn new(replaying: bool) -> (Self, Option<String>) {
+        let path = default_path().filter(|_| !replaying);
+        let (store, problem) = match path.as_deref().map(Store::open) {
+            Some(Ok(store)) => (Some(store), None),
+            Some(Err(error)) => (None, Some(format!("Matches are not saved: {error:#}"))),
+            None => (None, None),
+        };
+        let history = Self {
+            store,
+            path: path.unwrap_or_default(),
+            changed: Arc::new(AtomicBool::new(true)),
+            importing: false,
+            saved: None,
+            before: None,
+            unsettled: None,
+            session: Arc::default(),
+            heroes: Arc::default(),
+        };
+        (history, problem)
+    }
+
+    /// Reads older logs once the card data is there.
+    pub fn import(&mut self, data: &Arc<Data>, wake: impl Fn() + Send + 'static) {
+        if self.importing || self.store.is_none() || data.sim_cards.is_empty() {
+            return;
+        }
+        self.importing = true;
+        let (path, data, changed) = (self.path.clone(), data.clone(), self.changed.clone());
+        thread::spawn(move || {
+            let result = discover_logs().map(|logs| {
+                let mut store = Store::open(&path)?;
+                import(&mut store, &logs, &data)
+            });
+            match result {
+                Some(Ok(true)) => {
+                    changed.store(true, Ordering::Relaxed);
+                    wake();
+                }
+                Some(Err(error)) => eprintln!("older matches were not imported: {error:#}"),
+                Some(Ok(false)) | None => {}
+            }
+        });
+    }
+
+    /// Saves the match once the player has seen its end. `rating` is the latest one known, and
+    /// `settling` says whether it may still change.
+    #[allow(clippy::too_many_arguments)]
+    pub fn follow(
+        &mut self,
+        view: &MatchView,
+        stage: Stage,
+        now: &str,
+        lobby: &[Tribe],
+        data: &Data,
+        odds: impl Fn(u32) -> Option<Odds>,
+        rating: Option<i32>,
+        settling: bool,
+    ) {
+        let Some(store) = &mut self.store else {
+            return;
+        };
+        let playing = matches!(stage, Stage::HeroPick | Stage::Shop | Stage::Combat);
+        if let (Some(rating), Some((key, before))) = (rating, &self.unsettled)
+            && (rating != *before || !settling || playing)
+        {
+            report(store.set_rating_after(key, rating));
+            self.unsettled = None;
+            self.changed.store(true, Ordering::Relaxed);
+        }
+        if playing
+            && view.finished.is_none()
+            && self.before.is_none_or(|(id, _)| id != view.id)
+            && let Some(rating) = rating
+        {
+            self.before = Some((view.id, rating));
+        }
+        if let Some(finished) = &view.finished
+            && stage == Stage::GameOver
+            && self.saved != Some(view.id)
+        {
+            self.saved = Some(view.id);
+            let before = self
+                .before
+                .filter(|(id, _)| *id == view.id)
+                .map(|(_, rating)| rating);
+            let extra = Extra {
+                ended: now.to_owned(),
+                tribes: lobby.to_vec(),
+                rating: before,
+                ..summary(finished, data, &odds)
+            };
+            report(store.add(finished, &extra, odds));
+            self.unsettled = before.map(|before| (finished.key.clone(), before));
+            self.changed.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The matches of this session, newest first.
+    pub fn session(&mut self, now: &str) -> Arc<Vec<Game>> {
+        if self.changed.swap(false, Ordering::Relaxed)
+            && let Some(store) = &self.store
+        {
+            let loaded = store
+                .session(now, SESSION_HOURS)
+                .and_then(|games| Ok((games, store.heroes()?)));
+            match loaded {
+                Ok((games, heroes)) => {
+                    self.session = Arc::new(games);
+                    self.heroes = Arc::new(heroes);
+                }
+                Err(error) => eprintln!("the history cannot be read: {error:#}"),
+            }
+        }
+        self.session.clone()
+    }
+
+    /// The player's own games with this hero.
+    pub fn hero(&self, id: &str) -> Option<&Average> {
+        let hero = base_hero(id);
+        self.heroes.iter().find(|average| average.name == hero)
+    }
+}
+
+fn report(result: anyhow::Result<()>) {
+    if let Err(error) = result {
+        eprintln!("the match was not saved: {error:#}");
+    }
+}

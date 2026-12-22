@@ -7,6 +7,7 @@ use crate::{
     odds::{OddsPanel, tests as odds},
     opponents::{Details, Labels, tests as opponents},
     pictures::{self, Key},
+    session::{Session, tests as session},
 };
 use bo_core::{
     game::{MatchView, Stage},
@@ -71,7 +72,7 @@ fn panels_follow_stage_settings_and_data() {
     // A skin and a hero without statistics.
     let view = offered(&["HERO_A_SKIN_B", "UNKNOWN"]);
     let heroes = |stage, settings: &Settings, data: &Data| {
-        Heroes::new(&view, stage, settings, data, &LOBBY, 1.0)
+        Heroes::new(&view, stage, settings, data, &LOBBY, |_| None, 1.0)
     };
     let comps = |stage, settings: &Settings| Comps::new(stage, settings, &data, &LOBBY, 1.0, 900);
     for stage in [Stage::Idle, Stage::Combat, Stage::GameOver] {
@@ -137,10 +138,18 @@ fn statistics_do_not_leak() {
     let painter = Painter::new().unwrap();
     let (data, settings, view) = (sample(), Settings::default(), offered(&["HERO_A"]));
     crate::canvas::assert_no_leak(|_| {
-        Heroes::new(&view, Stage::HeroPick, &settings, &data, &LOBBY, 1.0)
-            .unwrap()
-            .draw(&painter)
-            .unwrap();
+        Heroes::new(
+            &view,
+            Stage::HeroPick,
+            &settings,
+            &data,
+            &LOBBY,
+            |_| None,
+            1.0,
+        )
+        .unwrap()
+        .draw(&painter)
+        .unwrap();
         let comps = Comps::new(Stage::Shop, &settings, &data, &LOBBY, 1.0, 900).unwrap();
         comps.draw(&painter).unwrap();
         comps
@@ -165,7 +174,20 @@ fn combat_panels_do_not_leak() {
     let seen = opponents::board(&["DEMON", "BEAST"]);
     let view = opponents::shop(vec![opponents::opponent(1, 30, Some(seen))]);
     let cards = opponents::sample_cards();
+    let games = [session::game(1, Some(68)), session::game(6, Some(-40))];
     crate::canvas::assert_no_leak(|_| {
+        Session::new(
+            Stage::Idle,
+            Some(true),
+            &settings,
+            &cards,
+            &games,
+            None,
+            1.0,
+        )
+        .unwrap()
+        .draw(&painter)
+        .unwrap();
         let known = Some(Some(Arc::new(odds::sample(&["X"]))));
         OddsPanel::new(&odds::fighting(4), Stage::Combat, &settings, |_| known, 1.0)
             .unwrap()
@@ -176,10 +198,19 @@ fn combat_panels_do_not_leak() {
             .draw(&painter)
             .unwrap();
         let load = |cards: Vec<Key>| vec![None; cards.len()];
-        Details::new(&view, Stage::Shop, &settings, &cards, Some(1), load, 1.0)
-            .unwrap()
-            .draw(&painter)
-            .unwrap();
+        Details::new(
+            &view,
+            Stage::Shop,
+            &settings,
+            &cards,
+            Some(1),
+            |_| None,
+            load,
+            1.0,
+        )
+        .unwrap()
+        .draw(&painter)
+        .unwrap();
     });
 }
 
@@ -230,6 +261,7 @@ fn opponents_preview() {
             &settings,
             &data.cards,
             Some(hovered),
+            |_| None,
             load,
             1.0,
         )
@@ -269,7 +301,8 @@ fn preview() {
             height,
         };
         let scale = layout::scale(area, 1.0);
-        let heroes = Heroes::new(&view, Stage::HeroPick, &settings, &data, lobby, scale)
+        let own = |hero: &str| hero.ends_with("00").then_some((3, 3.67));
+        let heroes = Heroes::new(&view, Stage::HeroPick, &settings, &data, lobby, own, scale)
             .unwrap()
             .draw(&painter)
             .unwrap();

@@ -14,6 +14,12 @@ fn main() {
             println!("attached in {:.1?}", started.elapsed());
             let started = Instant::now();
             println!("races: {:?}", reader.lobby_races());
+            println!("rating: {:?}", reader.rating());
+            // Names are personal data, so only their number is printed.
+            println!(
+                "players: {:?}",
+                reader.players().map(|players| players.len())
+            );
             println!("read in {:.1?}", started.elapsed());
         }
         Err(error) => println!("failed after {:.1?}: {error}", started.elapsed()),

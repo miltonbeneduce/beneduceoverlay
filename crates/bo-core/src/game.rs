@@ -8,7 +8,8 @@ use crate::{
     clock::{elapsed_ms, line_clock_ms},
     offer::HeroOffer,
 };
-use bg_state_engine::{Change, Combat, Phase, Snapshot, Tracker};
+use bg_state_engine::{Change, Combat, Minion, Phase, Snapshot, Tracker};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -24,6 +25,28 @@ pub enum Stage {
     Shop,
     Combat,
     GameOver,
+}
+
+/// A match that is over, for the history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finished {
+    /// The game's own number for this match, the same whenever its log is read.
+    pub key: String,
+    pub hero: String,
+    pub place: u8,
+    pub rounds: Vec<Round>,
+}
+
+/// One fight of a finished match, with both boards as they entered it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Round {
+    pub round: u32,
+    pub damage: Option<i16>,
+    pub opponent: Option<String>,
+    pub tier: Option<u8>,
+    pub opponent_tier: Option<u8>,
+    pub board: Vec<SeenMinion>,
+    pub opposing: Vec<SeenMinion>,
 }
 
 /// A fight exactly as it was first logged. Later the log fills in cards that were still hidden when
@@ -67,7 +90,7 @@ pub struct SeenBoard {
     pub minions: Vec<SeenMinion>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeenMinion {
     pub card: String,
     pub attack: i32,
@@ -96,6 +119,8 @@ pub struct MatchView {
     pub outcomes: Arc<Vec<Outcome>>,
     /// Living and defeated opponents by place. Updated in the shop only, so it reveals nothing.
     pub opponents: Arc<Vec<Opponent>>,
+    /// Set as soon as the log says the match is over, which may be before the player has seen it.
+    pub finished: Option<Arc<Finished>>,
 }
 
 impl MatchView {
@@ -212,6 +237,9 @@ impl Game {
         }
         self.view.stage = stage;
         self.view.log_complete = snapshot.phase == Phase::GameOver;
+        if self.view.log_complete && self.view.finished.is_none() {
+            self.view.finished = finished(&snapshot).map(Arc::new);
+        }
         if matches!(stage, Stage::Shop | Stage::Combat) {
             self.view.turn = visible_turn(stage, snapshot.phase, snapshot.round);
         }
@@ -347,13 +375,44 @@ impl Game {
     }
 }
 
-/// The board as it entered the fight.
+/// `None` for a match without a known place, such as one that was left while it ran.
+fn finished(snapshot: &Snapshot) -> Option<Finished> {
+    if snapshot.mode.contains("DUO") {
+        return None;
+    }
+    let rounds = snapshot.fights.iter().map(|fight| Round {
+        round: fight.round,
+        damage: fight.observed_damage,
+        opponent: fight.observed_opponent_hero.clone(),
+        tier: fight.setup.friendly.tavern_tier,
+        opponent_tier: fight.setup.opposing.tavern_tier,
+        board: minions(
+            fight
+                .start
+                .as_ref()
+                .map_or(&fight.friendly, |start| &start.friendly),
+        ),
+        opposing: seen_board(fight).minions,
+    });
+    Some(Finished {
+        key: snapshot.game_seed?.to_string(),
+        hero: snapshot.local_hero.clone()?,
+        place: snapshot.observed_placement?,
+        rounds: rounds.collect(),
+    })
+}
+
+/// The opponent's board as it entered the fight.
 fn seen_board(fight: &Combat) -> SeenBoard {
-    let minions = fight
-        .start
-        .as_ref()
-        .map_or(&fight.opposing, |start| &start.opposing);
-    let minions = minions.iter().filter_map(|minion| {
+    let start = fight.start.as_ref();
+    SeenBoard {
+        round: fight.round,
+        minions: minions(start.map_or(&fight.opposing, |start| &start.opposing)),
+    }
+}
+
+fn minions(list: &[Minion]) -> Vec<SeenMinion> {
+    let known = list.iter().filter_map(|minion| {
         Some(SeenMinion {
             card: minion.card_id.clone()?,
             attack: minion.attack.unwrap_or(0),
@@ -361,10 +420,7 @@ fn seen_board(fight: &Combat) -> SeenBoard {
             golden: minion.golden == Some(true),
         })
     });
-    SeenBoard {
-        round: fight.round,
-        minions: minions.collect(),
-    }
+    known.collect()
 }
 
 fn stage(visual: Option<Phase>, logged: Phase) -> Stage {

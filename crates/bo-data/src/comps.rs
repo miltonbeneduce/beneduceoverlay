@@ -105,6 +105,35 @@ pub fn available(
     list
 }
 
+/// The comp a final board belongs to: the one with most of its core cards on it.
+pub fn classify<'a>(
+    stats: &'a [CompStats],
+    cards: &Cards,
+    board: impl Iterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let board: HashSet<&str> = board
+        .map(|id| cards.normal(id).map_or(id, |card| &card.id))
+        .collect();
+    let score = |comp: &CompStats| {
+        let core: Vec<_> = comp
+            .cards
+            .iter()
+            .filter(|(_, share)| *share >= CORE)
+            .collect();
+        let present = core.iter().filter(|(id, _)| board.contains(id.as_str()));
+        let (count, found) = present.fold((0, 0.0), |(count, sum), (_, share)| {
+            (count + 1, sum + share)
+        });
+        let all: f64 = core.iter().map(|(_, share)| share).sum();
+        (count >= 2 && found >= all / 2.0).then(|| found / all)
+    };
+    stats
+        .iter()
+        .filter_map(|comp| Some((score(comp)?, comp.archetype.as_str())))
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, archetype)| archetype)
+}
+
 fn in_lobby(card: &crate::cards::Card, lobby: &[Tribe]) -> bool {
     card.all_tribes || card.tribes.is_empty() || card.tribes.iter().any(|t| lobby.contains(t))
 }
@@ -127,7 +156,7 @@ fn main_tribe(archetype: &str) -> Option<Tribe> {
     }
 }
 
-fn display_name(archetype: &str) -> String {
+pub fn display_name(archetype: &str) -> String {
     let title = |word: &str| {
         let mut letters = word.chars();
         letters.next().map_or_else(String::new, |first| {

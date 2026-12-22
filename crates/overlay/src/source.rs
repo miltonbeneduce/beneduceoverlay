@@ -4,6 +4,7 @@ use bg_log_watcher::{LatestUpdate, discover_logs, follow_latest_with_poll};
 use bo_core::{
     clock::{elapsed_ms, line_clock_ms},
     game::{Game, MatchView, Stage},
+    scene::{self, SceneLog},
 };
 use std::{
     cell::Cell,
@@ -22,6 +23,10 @@ pub struct Latest {
     pub last_line: Instant,
     /// Log time of the last line, so replays can use the log's clock.
     pub clock: u32,
+    /// Whether the Battlegrounds screen is open, `None` if the game does not log it.
+    pub on_screen: Option<bool>,
+    /// Region code of the player, such as `EU`.
+    pub region: Option<String>,
 }
 
 #[derive(Clone)]
@@ -33,6 +38,8 @@ impl Shared {
             view: MatchView::default(),
             last_line: Instant::now(),
             clock: 0,
+            on_screen: None,
+            region: None,
         })))
     }
 
@@ -101,6 +108,28 @@ fn follow(logs: &Path, shared: &Shared, wake: &impl Fn()) -> Result<(), String> 
         },
     )
     .map_err(|error| error.to_string())
+}
+
+/// Follows which screen of the game is open.
+pub fn follow_scene(shared: Shared, wake: impl Fn() + Send + 'static) {
+    thread::spawn(move || {
+        let mut scene = SceneLog::default();
+        loop {
+            if let Some(logs) = discover_logs() {
+                let on_screen = scene.in_battlegrounds(&logs);
+                let known = shared.get();
+                if known.on_screen != on_screen {
+                    shared.lock().on_screen = on_screen;
+                    wake();
+                }
+                if known.region.is_none() && on_screen.is_some() {
+                    let region = scene::region(&logs);
+                    shared.lock().region = region;
+                }
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+    });
 }
 
 /// Plays a saved log at `speed` times real time, then calls `done`.

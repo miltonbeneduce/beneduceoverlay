@@ -6,5 +6,6 @@ pub mod game;
 pub mod layout;
 pub mod logging;
 pub mod offer;
+pub mod scene;
 pub mod settings;
 pub mod tribe;

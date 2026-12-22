@@ -39,6 +39,8 @@ pub enum Command {
     Tribe(Tribe),
     DetectTribes,
     ReadMemory(bool),
+    ReadRating(bool),
+    ToggleSession,
     ToggleBackground,
     OpenSettings,
     Quit,
@@ -149,6 +151,12 @@ impl Builder {
             panels.opponents,
             Command::ToggleOpponents,
         )?;
+        self.item(
+            root,
+            "Session recap",
+            panels.session,
+            Command::ToggleSession,
+        )?;
         self.item(root, "Turn counter", panels.turn, Command::ToggleTurn)?;
         self.item(root, "Actions per minute", panels.apm, Command::ToggleApm)?;
         line(root)?;
@@ -178,6 +186,10 @@ impl Builder {
         let reads = menu.settings.read_memory == Some(true);
         let command = Command::ReadMemory(!reads);
         self.item(lobby, "Read from the game's memory", reads, command)?;
+
+        let reads = menu.settings.read_rating == Some(true);
+        let command = Command::ReadRating(!reads);
+        self.item(root, "Read ratings from the game's memory", reads, command)?;
 
         let hides = menu.settings.hide_in_background;
         let label = "Hide when Hearthstone is in the background";

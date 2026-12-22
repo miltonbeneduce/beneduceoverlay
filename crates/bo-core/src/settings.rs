@@ -21,6 +21,8 @@ pub struct Settings {
     /// Whether the lobby's minion types may be read from the game's memory.
     /// `None` until the user has answered.
     pub read_memory: Option<bool>,
+    /// The same for the player's rating and the names in the lobby.
+    pub read_rating: Option<bool>,
     pub panels: Panels,
 }
 
@@ -37,6 +39,8 @@ pub struct Panels {
     pub opponent_labels: bool,
     /// Last seen board while the mouse is on an opponent.
     pub opponents: bool,
+    /// Matches of this session, on the Battlegrounds screen.
+    pub session: bool,
 }
 
 impl Default for Settings {
@@ -48,6 +52,7 @@ impl Default for Settings {
             close_with_game: true,
             bracket: 100,
             read_memory: None,
+            read_rating: None,
             panels: Panels::default(),
         }
     }
@@ -64,6 +69,7 @@ impl Default for Panels {
             luck: true,
             opponent_labels: true,
             opponents: true,
+            session: true,
         }
     }
 }

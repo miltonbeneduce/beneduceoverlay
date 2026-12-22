@@ -8,7 +8,6 @@ use bo_core::{
 use bo_data::cards::Cards;
 use bo_mem::{Error, GameProcess, Reader};
 use std::{
-    collections::BTreeSet,
     sync::{
         Arc, Mutex, PoisonError,
         mpsc::{Receiver, RecvTimeoutError, Sender, channel},
@@ -81,7 +80,7 @@ impl Lobby {
         {
             return tribes.clone();
         }
-        from_shop(view, cards)
+        cards.lobby_from_shop(&view.shop_seen)
     }
 
     /// True if memory was tried for the current match and gave nothing.
@@ -112,22 +111,6 @@ impl Lobby {
 
     pub fn clear_manual(&mut self) {
         self.manual.1.clear();
-    }
-}
-
-/// Bob only sells types that are in the lobby, so five different ones settle it.
-fn from_shop(view: &MatchView, cards: &Cards) -> Vec<Tribe> {
-    let seen: BTreeSet<Tribe> = view
-        .shop_seen
-        .iter()
-        .filter_map(|id| cards.get(id))
-        .filter(|card| card.in_pool && !card.all_tribes && card.tribes.len() == 1)
-        .map(|card| card.tribes[0])
-        .collect();
-    if seen.len() == PER_LOBBY {
-        seen.into_iter().collect()
-    } else {
-        Vec::new()
     }
 }
 

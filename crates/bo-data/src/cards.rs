@@ -1,9 +1,13 @@
 //! The Battlegrounds part of HearthstoneJSON's card list.
 
 use bg_card_db::Card as SimCard;
-use bo_core::tribe::Tribe;
+use bo_core::tribe::{PER_LOBBY, Tribe};
 use serde::{Deserialize, Deserializer, Serialize, de};
-use std::{collections::HashMap, fmt, io::Read};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fmt,
+    io::Read,
+};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Card {
@@ -53,6 +57,22 @@ impl Cards {
         (Self::new(cards), sim)
     }
 
+    /// Bob only sells types that are in the lobby, so five different ones settle it. Empty before
+    /// that.
+    pub fn lobby_from_shop(&self, seen: &BTreeSet<String>) -> Vec<Tribe> {
+        let types: BTreeSet<Tribe> = seen
+            .iter()
+            .filter_map(|id| self.get(id))
+            .filter(|card| card.in_pool && !card.all_tribes && card.tribes.len() == 1)
+            .map(|card| card.tribes[0])
+            .collect();
+        if types.len() == PER_LOBBY {
+            types.into_iter().collect()
+        } else {
+            Vec::new()
+        }
+    }
+
     pub fn list(&self) -> &[Card] {
         &self.list
     }
@@ -78,7 +98,11 @@ pub struct Entry {
 
 /// Hero skins share the statistics of the original hero.
 pub fn base_hero(id: &str) -> &str {
-    id.split_once("_SKIN_").map_or(id, |(base, _)| base)
+    match id.split_once("_SKIN_").map_or(id, |(base, _)| base) {
+        // Aranna turns into this during the match.
+        "TB_BaconShop_HERO_59t" => "TB_BaconShop_HERO_59",
+        base => base,
+    }
 }
 
 #[derive(Deserialize)]
