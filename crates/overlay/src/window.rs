@@ -11,14 +11,14 @@ use windows::{
             CreateWindowExW, DestroyWindow, FindWindowW, GetClientRect, GetForegroundWindow,
             GetSystemMetrics, HWND_TOPMOST, IsIconic, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE,
             SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
-            ULW_ALPHA, UpdateLayeredWindow, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-            WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+            ULW_ALPHA, UpdateLayeredWindow, WINDOW_EX_STYLE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
     core::{PCWSTR, w},
 };
 
-/// A small always-on-top window that lets every click through to the game.
+/// A small always-on-top window that never takes the focus from the game.
 pub struct Panel {
     hwnd: HWND,
     position: Option<Rect>,
@@ -26,15 +26,17 @@ pub struct Panel {
 }
 
 impl Panel {
-    pub fn new(class: PCWSTR) -> Result<Self> {
+    /// Without `clickable`, every click goes through to the game.
+    pub fn new(class: PCWSTR, clickable: bool) -> Result<Self> {
+        let through = if clickable {
+            WINDOW_EX_STYLE(0)
+        } else {
+            WS_EX_TRANSPARENT
+        };
         // SAFETY: `class` is a registered window class.
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_LAYERED
-                    | WS_EX_TRANSPARENT
-                    | WS_EX_TOPMOST
-                    | WS_EX_NOACTIVATE
-                    | WS_EX_TOOLWINDOW,
+                WS_EX_LAYERED | through | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 class,
                 w!("BeneduceOverlay panel"),
                 WS_POPUP,
@@ -53,6 +55,10 @@ impl Panel {
             position: None,
             visible: false,
         })
+    }
+
+    pub fn is(&self, hwnd: HWND) -> bool {
+        self.hwnd == hwnd
     }
 
     /// Shows the panel at `position`. Pass a bitmap only when the content changed.

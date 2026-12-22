@@ -2,8 +2,15 @@
 
 mod app;
 mod canvas;
+mod comps;
 mod counters;
+mod heroes;
+mod lobby;
+mod pictures;
+#[cfg(test)]
+mod preview;
 mod source;
+mod stats;
 mod tray;
 mod window;
 

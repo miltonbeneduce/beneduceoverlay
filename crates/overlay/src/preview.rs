@@ -1,0 +1,216 @@
+//! Tests that draw the statistics panels.
+
+use crate::{
+    canvas::{Art, Painter, Picture},
+    comps::{Click, Comps},
+    heroes::Heroes,
+    pictures,
+};
+use bo_core::{
+    game::{MatchView, Stage},
+    layout::{self, Rect},
+    settings::Settings,
+    tribe::Tribe,
+};
+use bo_data::{
+    Bracket,
+    cards::{self, Cards},
+    comps::CompStats,
+    heroes::HeroStats,
+    store::{Data, Store},
+};
+use std::sync::Arc;
+
+const LOBBY: [Tribe; 5] = [
+    Tribe::Demon,
+    Tribe::Dragon,
+    Tribe::Elemental,
+    Tribe::Murloc,
+    Tribe::Pirate,
+];
+
+fn offered(heroes: &[&str]) -> MatchView {
+    MatchView {
+        stage: Stage::HeroPick,
+        offered: Arc::new(heroes.iter().map(|&hero| hero.to_owned()).collect()),
+        ..Default::default()
+    }
+}
+
+fn sample() -> Data {
+    let cards = r#"[{"id":"HERO_A","dbfId":1,"name":"Hero A","type":"HERO","battlegroundsHero":true},
+        {"id":"MINION","dbfId":2,"name":"Minion","type":"MINION","techLevel":2,"race":"DEMON"}]"#;
+    Data {
+        cards: Cards::new(cards::parse(cards.as_bytes()).unwrap()),
+        heroes: vec![HeroStats {
+            id: "HERO_A".into(),
+            games: 5000,
+            offered: 20_000,
+            picked: 5000,
+            average: 3.9,
+            deviation: 2.0,
+            places: [0.125; 8],
+            tribes: Vec::new(),
+        }],
+        comps: serde_json::from_str::<Vec<CompStats>>(
+            r#"[{"archetype":"demon_test","cards":[["MINION",0.9]],
+                "brackets":[{"bracket":100,"games":5000,"average":3.5,
+                "places":[0.2,0.2,0.1,0.1,0.1,0.1,0.1,0.1]}]}]"#,
+        )
+        .unwrap(),
+    }
+}
+
+#[test]
+fn panels_follow_stage_settings_and_data() {
+    let painter = Painter::new().unwrap();
+    let (data, mut settings) = (sample(), Settings::default());
+    // A skin and a hero without statistics.
+    let view = offered(&["HERO_A_SKIN_B", "UNKNOWN"]);
+    let heroes = |stage, settings: &Settings, data: &Data| {
+        Heroes::new(&view, stage, settings, data, &LOBBY, 1.0)
+    };
+    let comps = |stage, settings: &Settings| Comps::new(stage, settings, &data, &LOBBY, 1.0, 900);
+    for stage in [Stage::Idle, Stage::Combat, Stage::GameOver] {
+        assert!(heroes(stage, &settings, &data).is_none());
+        assert!(comps(stage, &settings).is_none());
+    }
+    assert!(heroes(Stage::Shop, &settings, &data).is_none());
+    assert!(heroes(Stage::HeroPick, &settings, &Data::default()).is_none());
+    let bitmap = heroes(Stage::HeroPick, &settings, &data)
+        .unwrap()
+        .draw(&painter)
+        .unwrap();
+    assert!(bitmap.width >= 600);
+    let bitmap = comps(Stage::Shop, &settings)
+        .unwrap()
+        .draw(&painter)
+        .unwrap();
+    assert_eq!(bitmap.width, 228);
+    settings.panels.heroes = false;
+    settings.panels.comps = false;
+    assert!(heroes(Stage::HeroPick, &settings, &data).is_none());
+    assert!(comps(Stage::Shop, &settings).is_none());
+}
+
+#[test]
+fn a_click_opens_a_comp_and_goes_back() {
+    let painter = Painter::new().unwrap();
+    let (data, settings) = (sample(), Settings::default());
+    // Twice the size, to check that clicks are scaled too.
+    let panel = |lobby| Comps::new(Stage::Shop, &settings, &data, lobby, 2.0, 1800).unwrap();
+    let choose = Some(Click::Choose("demon_test".into()));
+    let list = panel(&LOBBY);
+    assert_eq!(list.click((50, 20)), None);
+    assert_eq!(list.click((50, 90)), choose);
+    assert_eq!(list.click((50, 124)), None);
+    assert_ne!(list.clone().hover(Some((50, 90))), list);
+    // The note about the unknown lobby moves the rows down.
+    assert_eq!(panel(&[]).click((50, 90)), None);
+    assert_eq!(panel(&[]).click((50, 124)), choose);
+
+    let mut asked = Vec::new();
+    let chosen = list.clone().choose(Some("demon_test"), |cards, size| {
+        asked.extend(cards.iter().map(|&card| (card.to_owned(), size)));
+        vec![None; cards.len()]
+    });
+    assert_eq!(asked, [("MINION".to_owned(), 108)]);
+    assert_eq!(chosen.click((50, 20)), Some(Click::Back));
+    assert_eq!(chosen.click((50, 90)), None);
+    assert!(chosen.draw(&painter).unwrap().height > 200);
+    // A comp this lobby does not have leaves the list open.
+    assert_eq!(list.clone().choose(Some("other"), |_, _| Vec::new()), list);
+}
+
+#[test]
+#[ignore = "measures memory, so run it alone"]
+fn statistics_do_not_leak() {
+    let painter = Painter::new().unwrap();
+    let (data, settings, view) = (sample(), Settings::default(), offered(&["HERO_A"]));
+    crate::canvas::assert_no_leak(|number| {
+        let scale = 1.0 + (number % 7) as f32 * 0.05;
+        Heroes::new(&view, Stage::HeroPick, &settings, &data, &LOBBY, scale)
+            .unwrap()
+            .draw(&painter)
+            .unwrap();
+        let comps = Comps::new(Stage::Shop, &settings, &data, &LOBBY, scale, 900).unwrap();
+        comps.draw(&painter).unwrap();
+        comps
+            .choose(Some("demon_test"), |cards, size| {
+                let pixels = vec![200; (size * size * 4) as usize];
+                vec![Some(Arc::new(Art { size, pixels })); cards.len()]
+            })
+            .draw(&painter)
+            .unwrap();
+    });
+}
+
+/// Draws both panels with real statistics from the cache, as they would sit on the screen.
+#[test]
+#[ignore = "writes pictures for looking at, and downloads statistics"]
+fn preview() {
+    let painter = Painter::new().unwrap();
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/preview/cache");
+    let (data, errors) = Store::new(folder.into()).load(Bracket(100));
+    assert!(errors.is_empty(), "{errors:?}");
+    let settings = Settings::default();
+    let view = offered(&[
+        "BG34_HERO_000",
+        "BG20_HERO_101",
+        "TB_BaconShop_HERO_02",
+        "BG24_HERO_100",
+    ]);
+    for (name, width, height, lobby) in [
+        ("1080", 1920, 1080, &LOBBY[..]),
+        ("768-unknown", 1366, 768, &[]),
+    ] {
+        let mut picture = Picture::new(width, height);
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        let scale = layout::scale(area, 1.0);
+        let heroes = Heroes::new(&view, Stage::HeroPick, &settings, &data, lobby, scale)
+            .unwrap()
+            .draw(&painter)
+            .unwrap();
+        let place = layout::heroes(area, (heroes.width, heroes.height), scale);
+        picture.add(&heroes, place.x, place.y);
+        let room = layout::comps_room(area, scale);
+        let panel = Comps::new(Stage::Shop, &settings, &data, lobby, scale, room).unwrap();
+        let store = Store::new(folder.into());
+        let mut left = 20;
+        for comp in [
+            "elemental_deathrattle",
+            "pirate_bounty",
+            "demon_self_damage",
+            "demon_shop_buff",
+            "dragon_end_of_turn",
+        ] {
+            let chosen = panel
+                .clone()
+                .choose(Some(comp), |cards, size| {
+                    let load = |card: &&str| Some(pictures::load(&store, card, size));
+                    cards.iter().map(load).collect()
+                })
+                .draw(&painter)
+                .unwrap();
+            let place = layout::comps(area, (chosen.width, chosen.height), scale);
+            picture.add(&chosen, left, place.y + (120.0 * scale) as i32);
+            left += chosen.width + 20;
+        }
+        let comps = panel
+            .hover(Some((50, (100.0 * scale) as i32)))
+            .draw(&painter)
+            .unwrap();
+        let place = layout::comps(area, (comps.width, comps.height), scale);
+        picture.add(
+            &comps,
+            place.x,
+            place.y + if lobby.is_empty() { 0 } else { 120 },
+        );
+        picture.save(name);
+    }
+}

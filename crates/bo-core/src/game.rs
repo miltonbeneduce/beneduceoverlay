@@ -3,9 +3,9 @@
 //! Hearthstone writes combat results to the log before it animates them. Everything here follows the
 //! *visual* phase, so the overlay never reveals a result the player has not seen yet.
 
-use crate::{apm::Apm, clock::line_clock_ms};
+use crate::{apm::Apm, clock::line_clock_ms, offer::HeroOffer};
 use bg_state_engine::{Change, Phase, Snapshot, Tracker};
-use std::time::Duration;
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Stage {
@@ -25,6 +25,12 @@ pub struct MatchView {
     pub apm: Apm,
     /// The log says the match is over, although the last fight may still be playing on screen.
     pub log_complete: bool,
+    /// Counts matches, so data from outside the log can be tied to one of them.
+    pub match_number: u32,
+    /// Offered heroes from left to right, until one is picked.
+    pub offered: Arc<Vec<String>>,
+    /// Every card seen in Bob's shop during this match.
+    pub shop_seen: Arc<BTreeSet<String>>,
 }
 
 /// Leaving a match skips the last animations, so their end is never logged.
@@ -44,6 +50,7 @@ impl MatchView {
 #[derive(Default)]
 pub struct Game {
     tracker: Tracker,
+    offer: HeroOffer,
     view: MatchView,
     match_number: u32,
     counted_actions: usize,
@@ -74,11 +81,18 @@ impl Game {
 
     /// Feeds one log line. Returns `true` when the view changed.
     pub fn ingest(&mut self, line: &[u8]) -> bool {
-        match self.tracker.ingest(line) {
-            Change::Match | Change::Phase => self.phase_changed(line),
-            Change::Action => self.action_logged(),
+        let changed = match self.tracker.ingest(line) {
+            Change::Match | Change::Phase => self.phase_changed(line) | self.look_at_shop(),
+            Change::Action => self.action_logged() | self.look_at_shop(),
             Change::None | Change::Combat | Change::Triple => false,
+        };
+        // Heroes are only offered before the first turn.
+        let picking = self.view.turn == 0
+            && std::str::from_utf8(line).is_ok_and(|line| self.offer.ingest(line));
+        if picking {
+            self.view.offered = Arc::new(self.offer.heroes().map(str::to_owned).collect());
         }
+        changed || picking
     }
 
     fn phase_changed(&mut self, line: &[u8]) -> bool {
@@ -88,7 +102,11 @@ impl Game {
         let before = self.view.clone();
         if snapshot.match_number != self.match_number {
             self.match_number = snapshot.match_number;
-            self.view = MatchView::default();
+            self.view = MatchView {
+                match_number: snapshot.match_number,
+                ..Default::default()
+            };
+            self.offer = HeroOffer::default();
             self.counted_actions = 0;
         }
         // Duos is out of scope, so the overlay stays hidden there.
@@ -112,6 +130,20 @@ impl Game {
             self.view.turn = visible_turn(stage, snapshot.phase, snapshot.round);
         }
         self.view != before
+    }
+
+    /// Remembers the cards in Bob's shop. Returns `true` if there was a new one.
+    fn look_at_shop(&mut self) -> bool {
+        if self.view.stage != Stage::Shop {
+            return false;
+        }
+        let before = self.view.shop_seen.len();
+        for card in self.tracker.live_bg_counters().shop_card_ids {
+            if !self.view.shop_seen.contains(&card) {
+                Arc::make_mut(&mut self.view.shop_seen).insert(card);
+            }
+        }
+        self.view.shop_seen.len() > before
     }
 
     fn action_logged(&mut self) -> bool {

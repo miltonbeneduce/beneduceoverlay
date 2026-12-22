@@ -1,0 +1,21 @@
+//! Prints what can be read from the running game.
+
+use bo_mem::GameProcess;
+use std::time::Instant;
+
+fn main() {
+    let Some(id) = GameProcess::id() else {
+        println!("Hearthstone is not running");
+        return;
+    };
+    let started = Instant::now();
+    match GameProcess::attach(id) {
+        Ok(reader) => {
+            println!("attached in {:.1?}", started.elapsed());
+            let started = Instant::now();
+            println!("races: {:?}", reader.lobby_races());
+            println!("read in {:.1?}", started.elapsed());
+        }
+        Err(error) => println!("failed after {:.1?}: {error}", started.elapsed()),
+    }
+}

@@ -2,7 +2,15 @@
 
 A lightweight Hearthstone **Battlegrounds** (Solo) overlay for Windows, written in Rust.
 
-Status: early development. Working today: turn counter and actions-per-minute counter.
+Status: early development. Working today:
+
+- **Hero statistics** while picking: tier, average placement, pick rate and 1st to 8th place bars,
+  with tier and average adjusted for the minion types in the lobby
+- **Comp list** in the shop: the comps this lobby allows, best average placement first. Click one to
+  see its cards with picture, tavern tier and text; click "All comps" to go back
+- Turn counter and actions-per-minute counter
+
+Every panel can be switched off in the tray menu.
 
 ## Run
 
@@ -26,11 +34,30 @@ It reads the log file Hearthstone writes. It never sends input to the game, inje
 network traffic or skips combat. Blizzard does not officially approve any tracker, so use is at your
 own risk.
 
+**Memory reading is optional.** The log does not contain the lobby's minion types. On the first start
+the overlay asks whether it may read them from the game's memory. It opens the game with query and
+read rights only, just until the types are known. This raises the risk, because Blizzard's rules do
+not allow programs that read the game's memory. Without it, the types are worked out from Bob's shop
+or picked by hand in the tray menu.
+
+**Network.** It downloads card data and pictures from [HearthstoneJSON](https://hearthstonejson.com) and
+statistics from [Firestone](https://www.firestoneapp.com), at most every 8 hours (pictures only once), and keeps them in
+`%LOCALAPPDATA%\BeneduceOverlay\cache`. Nothing about you or your matches is uploaded.
+
+## How the statistics are worked out
+
+- **Lobby adjustment:** Firestone publishes each hero's average with each type in the lobby. The
+  five effects are added up, corrected for types sharing the lobby, and shrunk by how much of them
+  is likely chance. The place bars and pick rate are not adjusted.
+- **Tiers** rank the heroes for this lobby: S is the best 10%, A the next 20%, B 30%, C 25%, D 15%.
+- **Core cards** are on at least half of a comp's sampled final boards. Comps with fewer than 200
+  games are hidden.
+
 ## Check
 
 ```powershell
-cargo fmt --check -p bo-core -p overlay
-cargo clippy -p bo-core -p overlay --all-targets --no-deps -- -D warnings
+cargo fmt --check -p bo-core -p bo-data -p bo-mem -p overlay
+cargo clippy -p bo-core -p bo-data -p bo-mem -p overlay --all-targets --no-deps -- -D warnings
 cargo test --workspace
 ```
 

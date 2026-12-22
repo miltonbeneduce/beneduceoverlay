@@ -120,6 +120,7 @@ impl Counters {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::canvas::Picture;
 
     fn view() -> MatchView {
         let mut view = MatchView {
@@ -168,8 +169,7 @@ mod tests {
     #[ignore = "writes a picture for looking at"]
     fn preview() {
         let painter = Painter::new().unwrap();
-        let (width, height) = (420i32, 330i32);
-        let mut canvas = [0x3A, 0x5A, 0x7C].repeat((width * height) as usize);
+        let mut picture = Picture::new(420, 330);
         let mut top = 12;
         let variants = [
             (true, true, 1.0),
@@ -186,73 +186,21 @@ mod tests {
                 .unwrap()
                 .draw(&painter)
                 .unwrap();
-            for y in 0..bitmap.height {
-                for x in 0..bitmap.width.min(width - 12) {
-                    let source = ((y * bitmap.width + x) * 4) as usize;
-                    let target = (((top + y) * width + x + 12) * 3) as usize;
-                    let pixel = &bitmap.pixels()[source..source + 4];
-                    for channel in 0..3 {
-                        let below =
-                            u32::from(canvas[target + channel]) * (255 - u32::from(pixel[3]));
-                        canvas[target + channel] = (u32::from(pixel[channel]) + below / 255) as u8;
-                    }
-                }
-            }
+            picture.add(&bitmap, 12, top);
             top += bitmap.height + 12;
         }
-        let mut file = b"BM".to_vec();
-        let header = [
-            54 + canvas.len() as u32,
-            0,
-            54,
-            40,
-            width as u32,
-            (-height) as u32,
-            0x18_0001,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-        ];
-        file.extend(header.iter().flat_map(|value| value.to_le_bytes()));
-        file.extend(&canvas);
-        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/preview");
-        std::fs::create_dir_all(folder).unwrap();
-        std::fs::write(format!("{folder}/counters.bmp"), file).unwrap();
+        picture.save("counters");
     }
 
-    /// Drawing must not hold on to memory: an hour of play redraws thousands of times.
     #[test]
     #[ignore = "measures memory, so run it alone"]
-    fn redrawing_does_not_leak() {
+    fn counters_do_not_leak() {
         let painter = Painter::new().unwrap();
         let mut counters =
             Counters::new(&view(), Stage::Shop, &Settings::default(), 60_000, 1.0).unwrap();
-        let mut draw = |times: u32| {
-            for number in 0..times {
-                counters.apm = Some((number % 300, number % 97));
-                counters.draw(&painter).unwrap();
-            }
-            private_bytes()
-        };
-        let (warm, after) = (draw(200), draw(1000));
-        println!("private bytes: {warm} -> {after}");
-        assert!(after < warm + 1_000_000, "{warm} -> {after}");
-    }
-
-    fn private_bytes() -> usize {
-        use windows::Win32::System::{
-            ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
-            Threading::GetCurrentProcess,
-        };
-        let mut info = PROCESS_MEMORY_COUNTERS::default();
-        // SAFETY: `info` is valid and its size is passed along.
-        unsafe {
-            GetProcessMemoryInfo(GetCurrentProcess(), &mut info, size_of_val(&info) as u32)
-                .unwrap();
-        }
-        info.PagefileUsage
+        crate::canvas::assert_no_leak(|number| {
+            counters.apm = Some((number % 300, number % 97));
+            counters.draw(&painter).unwrap();
+        });
     }
 }

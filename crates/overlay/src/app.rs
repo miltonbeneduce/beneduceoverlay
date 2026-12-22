@@ -2,19 +2,25 @@
 
 use crate::{
     Options,
-    canvas::Painter,
+    canvas::{Bitmap, Painter},
+    comps::{Click, Comps},
     counters::Counters,
+    heroes::{Heroes, names},
+    lobby::Lobby,
+    pictures::Pictures,
     source::{self, Shared},
-    tray::{self, Command, Tray, WM_TRAY},
+    stats::Stats,
+    tray::{self, Command, Menu, Tray, WM_TRAY},
     window::{self, GameState, GameWindow, Panel},
 };
 use anyhow::{Context, Result};
 use bg_log_watcher::{default_log_config, discover_logs};
 use bo_core::{
-    game::Stage,
-    layout,
+    game::{MatchView, Stage},
+    layout::{self, Rect},
     logging::{LogSetup, ensure_power_logging, log_size_unlimited},
     settings::{self, Settings},
+    tribe::Tribe,
 };
 use std::{
     cell::RefCell,
@@ -30,13 +36,17 @@ use windows::{
             Threading::CreateMutexW,
         },
         UI::{
+            Controls::WM_MOUSELEAVE,
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
+            Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
             Shell::ShellExecuteW,
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, PostMessageW,
-                PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL, SetTimer,
-                TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
-                WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_POPUP,
+                CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, IDC_HAND, IDYES,
+                LoadCursorW, MA_NOACTIVATE, MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND,
+                MB_YESNO, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
+                RegisterWindowMessageW, SW_SHOWNORMAL, SetTimer, TranslateMessage, WINDOW_EX_STYLE,
+                WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+                WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_POPUP,
             },
         },
     },
@@ -59,12 +69,61 @@ struct App {
     replaying: bool,
     shared: Shared,
     painter: Painter,
-    panel: Panel,
-    shown: Option<Counters>,
-    size: (i32, i32),
+    counters: Slot<Counters>,
+    heroes: Slot<Heroes>,
+    comps: Slot<Comps>,
+    stats: Stats,
+    lobby: Lobby,
+    pictures: Pictures,
+    /// Match number and name of the comp the player chose.
+    chosen: Option<(u32, String)>,
+    /// Mouse position inside the comp panel.
+    mouse: Option<(i32, i32)>,
+    /// The match the statistics were last checked for.
+    checked_match: Option<u32>,
     tray: Tray,
     game_seen: Option<Instant>,
     tick_ms: u32,
+}
+
+/// One panel and what it currently shows.
+struct Slot<T> {
+    panel: Panel,
+    shown: Option<T>,
+    size: (i32, i32),
+}
+
+impl<T: PartialEq> Slot<T> {
+    fn new(clickable: bool) -> Result<Self> {
+        Ok(Self {
+            panel: Panel::new(CLASS, clickable)?,
+            shown: None,
+            size: (0, 0),
+        })
+    }
+
+    /// Shows `content`, drawing it only if it changed. `None` hides the panel.
+    fn update(
+        &mut self,
+        content: Option<T>,
+        draw: impl FnOnce(&T) -> Result<Bitmap>,
+        place: impl FnOnce((i32, i32)) -> Rect,
+    ) -> Result<()> {
+        let Some(content) = content else {
+            self.panel.hide();
+            return Ok(());
+        };
+        let bitmap = if self.shown.as_ref() == Some(&content) {
+            None
+        } else {
+            let bitmap = draw(&content)?;
+            self.size = (bitmap.width, bitmap.height);
+            Some(bitmap)
+        };
+        self.panel.show(place(self.size), bitmap.as_ref())?;
+        self.shown = Some(content);
+        Ok(())
+    }
 }
 
 thread_local! {
@@ -91,14 +150,26 @@ pub fn run(options: Options) -> Result<()> {
     }
 
     let path = settings::default_path();
-    let (settings, settings_path, problem) = match path.as_deref().map(Settings::load) {
+    let (mut settings, settings_path, problem) = match path.as_deref().map(Settings::load) {
         Some(Ok(settings)) => (settings, path, None),
         Some(Err(error)) => (Settings::default(), None, Some(format!("{error:#}"))),
         None => (Settings::default(), None, None),
     };
 
+    if let Some(path) = &settings_path
+        && settings.read_memory.is_none()
+        && !replaying
+    {
+        settings.read_memory = Some(ask_memory());
+        settings.save(path).context("cannot save settings")?;
+    }
+
     let hwnd = create_window()?;
+    let target = hwnd.0 as isize;
+    let wake = move || post(target, WM_UPDATE);
     let shared = Shared::new();
+    let stats = Stats::new(wake);
+    stats.load(settings.bracket);
     let app = App {
         hwnd,
         tray: Tray::new(hwnd, settings.accent_rgb())?,
@@ -107,9 +178,15 @@ pub fn run(options: Options) -> Result<()> {
         replaying,
         shared: shared.clone(),
         painter: Painter::new()?,
-        panel: Panel::new(CLASS)?,
-        shown: None,
-        size: (0, 0),
+        counters: Slot::new(false)?,
+        heroes: Slot::new(false)?,
+        comps: Slot::new(true)?,
+        stats,
+        lobby: Lobby::new(wake),
+        pictures: Pictures::new(wake),
+        chosen: None,
+        mouse: None,
+        checked_match: None,
         game_seen: None,
         tick_ms: 0,
     };
@@ -118,8 +195,6 @@ pub fn run(options: Options) -> Result<()> {
             .notify(&format!("Using default settings. {problem}"));
     }
 
-    let target = hwnd.0 as isize;
-    let wake = move || post(target, WM_UPDATE);
     if let Some(path) = options.replay {
         source::replay(path, options.speed, shared, wake, move |result| {
             if let Err(error) = result {
@@ -161,6 +236,8 @@ fn create_window() -> Result<HWND> {
             lpfnWndProc: Some(window_proc),
             hInstance: instance,
             lpszClassName: CLASS,
+            // Only panels that can be clicked ever show it.
+            hCursor: LoadCursorW(None, IDC_HAND)?,
             ..Default::default()
         };
         if RegisterClassW(&class) == 0 {
@@ -182,6 +259,29 @@ fn create_window() -> Result<HWND> {
             None,
         )?)
     }
+}
+
+/// Explains the risk and returns the user's choice. "No" is the default button.
+fn ask_memory() -> bool {
+    let text = "Hearthstone does not write the lobby's minion types to its log. \
+        BeneduceOverlay can read them from the game's memory instead.\n\n\
+        It only reads and never changes anything in the game. Still, Blizzard's rules do not \
+        allow programs that read the game's memory. We know of no bans for overlays like this, \
+        but the risk is not zero and it is yours.\n\n\
+        If you choose No, everything still works. The types are then worked out from Bob's shop \
+        during the first turns, or you can pick them in the tray menu.\n\n\
+        You can change this in the tray menu at any time.\n\n\
+        Read the lobby's minion types from memory?";
+    // SAFETY: both strings are valid and null-terminated.
+    let answer = unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(text),
+            w!("BeneduceOverlay"),
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+        )
+    };
+    answer == IDYES
 }
 
 fn check_logging(tray: &Tray) {
@@ -250,8 +350,13 @@ impl App {
     }
 
     fn refresh(&mut self, game: Option<GameWindow>) -> Result<()> {
+        if let Some(problem) = self.stats.take_problem() {
+            self.tray.notify(&problem);
+        }
         let Some(game) = game else {
-            self.panel.hide();
+            self.counters.panel.hide();
+            self.heroes.panel.hide();
+            self.comps.panel.hide();
             return Ok(());
         };
         let latest = self.shared.get();
@@ -264,30 +369,123 @@ impl App {
         let stage = latest.view.stage_after(quiet);
         // APM changes with every tick of the clock, so only look at whole seconds.
         let now = now / 1000 * 1000;
-        let Some(counters) = Counters::new(&latest.view, stage, &self.settings, now, scale) else {
-            self.panel.hide();
-            return Ok(());
-        };
-        let bitmap = if self.shown.as_ref() == Some(&counters) {
-            None
-        } else {
-            let bitmap = counters.draw(&self.painter)?;
-            self.size = (bitmap.width, bitmap.height);
-            Some(bitmap)
-        };
-        self.panel.show(
-            layout::counters(game.area, self.size, scale),
-            bitmap.as_ref(),
+        if stage == Stage::HeroPick && self.checked_match != Some(latest.view.match_number) {
+            self.checked_match = Some(latest.view.match_number);
+            self.stats.load(self.settings.bracket);
+        }
+        let data = self.stats.get();
+        let lobby = self
+            .lobby
+            .tribes(&latest.view, self.may_read_memory(), &data.cards);
+
+        let painter = &self.painter;
+        self.counters.update(
+            Counters::new(&latest.view, stage, &self.settings, now, scale),
+            |content| content.draw(painter),
+            |size| layout::counters(game.area, size, scale),
         )?;
-        self.shown = Some(counters);
-        Ok(())
+        self.heroes.update(
+            Heroes::new(&latest.view, stage, &self.settings, &data, &lobby, scale),
+            |content| content.draw(painter),
+            |size| layout::heroes(game.area, size, scale),
+        )?;
+        let chosen = self
+            .chosen
+            .as_ref()
+            .filter(|(number, _)| *number == latest.view.match_number)
+            .map(|(_, comp)| comp.as_str());
+        let room = layout::comps_room(game.area, scale);
+        let comps = Comps::new(stage, &self.settings, &data, &lobby, scale, room).map(|comps| {
+            comps
+                .choose(chosen, |cards, size| {
+                    self.pictures.get(cards.iter().copied(), size)
+                })
+                .hover(self.mouse)
+        });
+        self.comps.update(
+            comps,
+            |content| content.draw(painter),
+            |size| layout::comps(game.area, size, scale),
+        )
     }
 
-    fn status(&self) -> &'static str {
+    fn mouse_moved(&mut self, hwnd: HWND, position: Option<(i32, i32)>) {
+        if !self.comps.panel.is(hwnd) || self.mouse == position {
+            return;
+        }
+        if self.mouse.is_none() {
+            // Asks Windows for one WM_MOUSELEAVE.
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            // SAFETY: `track` is fully initialised and outlives the call.
+            let _ = unsafe { TrackMouseEvent(&mut track) };
+        }
+        self.mouse = position;
+        self.tick();
+    }
+
+    fn clicked(&mut self, hwnd: HWND, position: (i32, i32)) {
+        if !self.comps.panel.is(hwnd) {
+            return;
+        }
+        let click = self
+            .comps
+            .shown
+            .as_ref()
+            .and_then(|comps| comps.click(position));
+        self.chosen = match click {
+            Some(Click::Choose(comp)) => Some((self.shared.get().view.match_number, comp)),
+            Some(Click::Back) => None,
+            None => return,
+        };
+        self.tick();
+    }
+
+    /// Never during a replay: the running game is then a different match.
+    fn may_read_memory(&self) -> bool {
+        !self.replaying && self.settings.read_memory == Some(true)
+    }
+
+    /// What the tray menu shows.
+    fn menu(&mut self) -> Menu {
+        let view = self.shared.get().view;
+        let data = self.stats.get();
+        let lobby = self
+            .lobby
+            .tribes(&view, self.may_read_memory(), &data.cards);
+        let manual = self.lobby.manual(&view).to_vec();
+        let lobby_status = if !lobby.is_empty() {
+            names(&lobby)
+        } else if self.lobby.reading_failed() {
+            "Could not be read, waiting for Bob's shop".into()
+        } else {
+            "Not known yet".into()
+        };
+        let mut choices: Vec<Tribe> = data
+            .heroes
+            .iter()
+            .flat_map(|hero| hero.tribes.iter().map(|(tribe, ..)| *tribe))
+            .collect();
+        choices.sort_unstable();
+        choices.dedup();
+        Menu {
+            settings: self.settings.clone(),
+            status: self.status(&view),
+            lobby_status,
+            manual,
+            choices,
+        }
+    }
+
+    fn status(&self, view: &MatchView) -> &'static str {
         if self.game_seen.is_none() {
             return "Waiting for Hearthstone";
         }
-        match self.shared.get().view.stage {
+        match view.stage {
             Stage::Idle | Stage::GameOver => "Waiting for a Battlegrounds match",
             _ => "Following your match",
         }
@@ -297,6 +495,15 @@ impl App {
         match command {
             Command::ToggleTurn => self.settings.panels.turn ^= true,
             Command::ToggleApm => self.settings.panels.apm ^= true,
+            Command::ToggleHeroes => self.settings.panels.heroes ^= true,
+            Command::ToggleComps => self.settings.panels.comps ^= true,
+            Command::Bracket(bracket) => {
+                self.settings.bracket = bracket.0;
+                self.stats.load(bracket.0);
+            }
+            Command::Tribe(tribe) => self.lobby.toggle(&self.shared.get().view, tribe),
+            Command::DetectTribes => self.lobby.clear_manual(),
+            Command::ReadMemory(allowed) => self.settings.read_memory = Some(allowed),
             Command::ToggleBackground => self.settings.hide_in_background ^= true,
             Command::OpenSettings => {}
             Command::Quit => {
@@ -338,11 +545,15 @@ fn local_time_ms() -> u32 {
 
 fn open_menu(hwnd: HWND) {
     // The app is not borrowed while the menu runs, so the overlay keeps updating behind it.
-    let Some((settings, status)) = with_app(|app| (app.settings.clone(), app.status())) else {
+    let Some(menu) = with_app(App::menu) else {
         return;
     };
-    match tray::menu(hwnd, &settings, status) {
+    match tray::menu(hwnd, &menu) {
         Ok(Some(command)) => {
+            // Switching it on needs the same informed choice as on the first start.
+            if command == Command::ReadMemory(true) && !ask_memory() {
+                return;
+            }
             with_app(|app| app.command(command));
         }
         Ok(None) => {}
@@ -357,6 +568,12 @@ fn taskbar_created() -> u32 {
     *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
 }
 
+/// Mouse position in a message, relative to the window.
+fn position(l: LPARAM) -> (i32, i32) {
+    let [x, y] = [l.0, l.0 >> 16].map(|value| i32::from(value as i16));
+    (x, y)
+}
+
 extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match message {
         WM_TIMER | WM_UPDATE => {
@@ -365,6 +582,18 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -
         WM_TRAY if matches!(l.0 as u32, WM_LBUTTONUP | WM_RBUTTONUP | WM_CONTEXTMENU) => {
             open_menu(hwnd);
         }
+        WM_MOUSEMOVE => {
+            with_app(|app| app.mouse_moved(hwnd, Some(position(l))));
+        }
+        WM_MOUSELEAVE => {
+            with_app(|app| app.mouse_moved(hwnd, None));
+        }
+        // The press decides, so dropping a dragged card on the panel does nothing.
+        WM_LBUTTONDOWN => {
+            with_app(|app| app.clicked(hwnd, position(l)));
+        }
+        // The game keeps the focus.
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_DESTROY => {
             // Panels share this procedure, and only the main window ends the program.
             if with_app(|app| app.hwnd == hwnd) == Some(true) {

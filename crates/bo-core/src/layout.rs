@@ -26,6 +26,34 @@ pub fn counters(game: Rect, size: (i32, i32), scale: f32) -> Rect {
     }
 }
 
+/// Distance between two heroes on the pick screen.
+pub const HERO_PITCH: f32 = 300.0;
+
+/// Places the hero statistics in the middle, along the top edge.
+pub fn heroes(game: Rect, size: (i32, i32), scale: f32) -> Rect {
+    Rect {
+        x: game.x + (game.width - size.0) / 2,
+        y: game.y + (12.0 * scale).round() as i32,
+        width: size.0,
+        height: size.1,
+    }
+}
+
+/// Pixels between the top of the comp list and the bottom of the game that it may fill.
+pub fn comps_room(game: Rect, scale: f32) -> i32 {
+    game.height - (150.0 * scale).round() as i32
+}
+
+/// Places the comp list along the right edge, beside the board on a 16:9 screen.
+pub fn comps(game: Rect, size: (i32, i32), scale: f32) -> Rect {
+    Rect {
+        x: game.x + game.width - size.0 - (6.0 * scale).round() as i32,
+        y: game.y + (90.0 * scale).round() as i32,
+        width: size.0,
+        height: size.1,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -42,5 +70,9 @@ mod tests {
         assert!((scale - 4.0 / 3.0).abs() < 0.001);
         let panel = counters(game, (200, 40), scale);
         assert_eq!((panel.x, panel.y), (116, 66));
+        let panel = heroes(game, (1000, 200), scale);
+        assert_eq!((panel.x, panel.y), (880, 66));
+        let panel = comps(game, (300, 600), scale);
+        assert_eq!((panel.x, panel.y), (2352, 170));
     }
 }

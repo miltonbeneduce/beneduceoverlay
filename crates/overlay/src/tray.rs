@@ -1,7 +1,8 @@
 //! Tray icon and its menu.
 
 use anyhow::Result;
-use bo_core::settings::Settings;
+use bo_core::{settings::Settings, tribe::Tribe};
+use bo_data::Bracket;
 use windows::{
     Win32::{
         Foundation::{HWND, POINT},
@@ -13,13 +14,13 @@ use windows::{
             },
             WindowsAndMessaging::{
                 AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu,
-                GetCursorPos, HICON, ICONINFO, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
-                SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-                WM_APP,
+                GetCursorPos, HICON, HMENU, ICONINFO, MF_CHECKED, MF_GRAYED, MF_POPUP,
+                MF_SEPARATOR, MF_STRING, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD,
+                TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP,
             },
         },
     },
-    core::{HSTRING, w},
+    core::HSTRING,
 };
 
 pub const WM_TRAY: u32 = WM_APP + 1;
@@ -28,18 +29,27 @@ pub const WM_TRAY: u32 = WM_APP + 1;
 pub enum Command {
     ToggleTurn,
     ToggleApm,
+    ToggleHeroes,
+    ToggleComps,
+    Bracket(Bracket),
+    Tribe(Tribe),
+    DetectTribes,
+    ReadMemory(bool),
     ToggleBackground,
     OpenSettings,
     Quit,
 }
 
-const COMMANDS: [Command; 5] = [
-    Command::ToggleTurn,
-    Command::ToggleApm,
-    Command::ToggleBackground,
-    Command::OpenSettings,
-    Command::Quit,
-];
+/// Everything the menu shows.
+pub struct Menu {
+    pub settings: Settings,
+    pub status: &'static str,
+    pub lobby_status: String,
+    /// Lobby types picked by hand.
+    pub manual: Vec<Tribe>,
+    /// Lobby types that can be picked.
+    pub choices: Vec<Tribe>,
+}
 
 pub struct Tray {
     hwnd: HWND,
@@ -97,32 +107,104 @@ impl Drop for Tray {
     }
 }
 
+/// Builds menus and remembers which command each item stands for.
+#[derive(Default)]
+struct Builder(Vec<Command>);
+
+impl Builder {
+    fn item(&mut self, menu: HMENU, label: &str, checked: bool, command: Command) -> Result<()> {
+        self.0.push(command);
+        let check = if checked { MF_CHECKED } else { MF_STRING };
+        // SAFETY: the menu is valid and the label outlives the call, which copies it.
+        unsafe { AppendMenuW(menu, check, self.0.len(), &HSTRING::from(label))? };
+        Ok(())
+    }
+
+    fn fill(&mut self, root: HMENU, menu: &Menu) -> Result<()> {
+        let panels = &menu.settings.panels;
+        note(root, menu.status)?;
+        line(root)?;
+        self.item(
+            root,
+            "Hero statistics",
+            panels.heroes,
+            Command::ToggleHeroes,
+        )?;
+        self.item(root, "Comp statistics", panels.comps, Command::ToggleComps)?;
+        self.item(root, "Turn counter", panels.turn, Command::ToggleTurn)?;
+        self.item(root, "Actions per minute", panels.apm, Command::ToggleApm)?;
+        line(root)?;
+
+        let players = submenu(root, "Statistics from")?;
+        let current = Bracket::valid(menu.settings.bracket);
+        for bracket in Bracket::ALL {
+            let command = Command::Bracket(bracket);
+            self.item(players, &bracket.label(), bracket == current, command)?;
+        }
+
+        let lobby = submenu(root, "Lobby types")?;
+        note(lobby, &menu.lobby_status)?;
+        line(lobby)?;
+        let automatic = menu.manual.is_empty();
+        self.item(
+            lobby,
+            "Detect automatically",
+            automatic,
+            Command::DetectTribes,
+        )?;
+        for &tribe in &menu.choices {
+            let picked = menu.manual.contains(&tribe);
+            self.item(lobby, tribe.name(), picked, Command::Tribe(tribe))?;
+        }
+        line(lobby)?;
+        let reads = menu.settings.read_memory == Some(true);
+        let command = Command::ReadMemory(!reads);
+        self.item(lobby, "Read from the game's memory", reads, command)?;
+
+        let hides = menu.settings.hide_in_background;
+        let label = "Hide when Hearthstone is in the background";
+        self.item(root, label, hides, Command::ToggleBackground)?;
+        line(root)?;
+        self.item(root, "Open settings folder", false, Command::OpenSettings)?;
+        self.item(root, "Quit", false, Command::Quit)
+    }
+}
+
+/// Text that cannot be clicked.
+fn note(menu: HMENU, text: &str) -> Result<()> {
+    // SAFETY: the menu is valid and the text outlives the call, which copies it.
+    unsafe { AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &HSTRING::from(text))? };
+    Ok(())
+}
+
+fn line(menu: HMENU) -> Result<()> {
+    // SAFETY: the menu is valid.
+    unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, None)? };
+    Ok(())
+}
+
+/// The new menu belongs to `parent` and is destroyed with it.
+fn submenu(parent: HMENU, label: &str) -> Result<HMENU> {
+    // SAFETY: both menus are valid and the label is copied.
+    unsafe {
+        let menu = CreatePopupMenu()?;
+        AppendMenuW(parent, MF_POPUP, menu.0 as usize, &HSTRING::from(label))?;
+        Ok(menu)
+    }
+}
+
 /// Shows the menu and waits for a choice. Runs a nested message loop.
-pub fn menu(hwnd: HWND, settings: &Settings, status: &str) -> Result<Option<Command>> {
+pub fn menu(hwnd: HWND, content: &Menu) -> Result<Option<Command>> {
     // SAFETY: the menu is created, used and destroyed here on the window's own thread.
     unsafe {
         let menu = CreatePopupMenu()?;
-        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &HSTRING::from(status))?;
-        AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
-        for (index, command) in COMMANDS.into_iter().enumerate() {
-            let (label, checked) = match command {
-                Command::ToggleTurn => (w!("Turn counter"), settings.panels.turn),
-                Command::ToggleApm => (w!("Actions per minute"), settings.panels.apm),
-                Command::ToggleBackground => (
-                    w!("Hide when Hearthstone is in the background"),
-                    settings.hide_in_background,
-                ),
-                Command::OpenSettings => (w!("Open settings folder"), false),
-                Command::Quit => (w!("Quit"), false),
-            };
-            if command == Command::OpenSettings {
-                AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
-            }
-            let check = if checked { MF_CHECKED } else { MF_STRING };
-            AppendMenuW(menu, MF_STRING | check, index + 1, label)?;
-        }
+        let mut builder = Builder::default();
+        let filled = builder.fill(menu, content);
         let mut cursor = POINT::default();
-        GetCursorPos(&mut cursor)?;
+        if filled.is_err() || GetCursorPos(&mut cursor).is_err() {
+            DestroyMenu(menu)?;
+            return filled.map(|()| None);
+        }
         // Without this the menu would stay open after clicking elsewhere.
         let _ = SetForegroundWindow(hwnd);
         let choice = TrackPopupMenu(
@@ -137,7 +219,7 @@ pub fn menu(hwnd: HWND, settings: &Settings, status: &str) -> Result<Option<Comm
         DestroyMenu(menu)?;
         Ok(usize::try_from(choice.0 - 1)
             .ok()
-            .and_then(|index| COMMANDS.get(index).copied()))
+            .and_then(|index| builder.0.get(index).copied()))
     }
 }
 

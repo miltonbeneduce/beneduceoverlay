@@ -16,6 +16,11 @@ pub struct Settings {
     pub scale: f32,
     pub hide_in_background: bool,
     pub close_with_game: bool,
+    /// Statistics come from the best N percent of players. 100 is everyone.
+    pub bracket: u8,
+    /// Whether the lobby's minion types may be read from the game's memory.
+    /// `None` until the user has answered.
+    pub read_memory: Option<bool>,
     pub panels: Panels,
 }
 
@@ -24,6 +29,8 @@ pub struct Settings {
 pub struct Panels {
     pub turn: bool,
     pub apm: bool,
+    pub heroes: bool,
+    pub comps: bool,
 }
 
 impl Default for Settings {
@@ -33,6 +40,8 @@ impl Default for Settings {
             scale: 1.0,
             hide_in_background: true,
             close_with_game: true,
+            bracket: 100,
+            read_memory: None,
             panels: Panels::default(),
         }
     }
@@ -43,6 +52,8 @@ impl Default for Panels {
         Self {
             turn: true,
             apm: true,
+            heroes: true,
+            comps: true,
         }
     }
 }
@@ -108,6 +119,8 @@ mod tests {
         let mut settings = Settings::default();
         settings.panels.apm = false;
         settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap().read_memory, None);
+        settings.read_memory = Some(true);
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), settings);
         fs::write(&path, "scale = 99.0\n[panels]\nturn = false\n").unwrap();
