@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod browser;
 mod canvas;
 mod comps;
 mod counters;
@@ -16,6 +17,7 @@ mod profile;
 mod session;
 mod source;
 mod stats;
+mod table;
 mod tray;
 mod window;
 

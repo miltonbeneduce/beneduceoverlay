@@ -9,6 +9,7 @@ use anyhow::Result;
 use bo_core::{game::Stage, layout::Rect, settings::Settings, tribe::Tribe};
 use bo_data::{
     Bracket,
+    cards::Card,
     comps::{self, Comp, CompCard},
     store::Data,
 };
@@ -25,8 +26,6 @@ const ROW: f32 = 29.0;
 const FOOTER: f32 = 26.0;
 const CARD: f32 = 102.0;
 const CARD_GAP: f32 = 5.0;
-/// Width of the card shown while the mouse is on a small one.
-const LARGE: f32 = 290.0;
 const SECTION: f32 = 22.0;
 /// Where the cards of a chosen comp start.
 const CARDS: f32 = 76.0;
@@ -106,7 +105,7 @@ impl Comps {
                 .position(|comp| Some(comp.archetype.as_str()) == chosen)
         {
             let comp = list.swap_remove(index);
-            let widths = [CARD, LARGE].map(|width| (width * self.scale).round() as u32);
+            let widths = [CARD, Large::WIDTH].map(|width| (width * self.scale).round() as u32);
             let keys = widths
                 .iter()
                 .flat_map(|width| cards(&comp).map(|card| (card.id.clone(), *width)));
@@ -125,8 +124,11 @@ impl Comps {
             return None;
         };
         let count = cards(comp).count();
+        let card = cards(comp).nth(index)?;
         let large = Large {
-            card: cards(comp).nth(index)?.clone(),
+            name: card.name.clone(),
+            tier: card.tier,
+            text: card.text.clone(),
             picture: pictures.get(count + index).cloned().flatten(),
             scale: self.scale,
         };
@@ -340,12 +342,27 @@ fn cards(comp: &Comp) -> impl Iterator<Item = &CompCard> {
 /// The large card beside the panel.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Large {
-    card: CompCard,
+    name: String,
+    tier: Option<u8>,
+    text: String,
     picture: Option<Arc<Art>>,
     scale: f32,
 }
 
 impl Large {
+    /// Of the picture.
+    pub const WIDTH: f32 = 290.0;
+
+    pub fn new(card: &Card, picture: Option<Arc<Art>>, scale: f32) -> Self {
+        Self {
+            name: card.name.clone(),
+            tier: card.tier,
+            text: card.text.clone(),
+            picture,
+            scale,
+        }
+    }
+
     pub fn draw(&self, painter: &Painter) -> Result<Bitmap> {
         if let Some(art) = &self.picture {
             let bitmap = Bitmap::new(art.width as i32, art.height as i32)?;
@@ -361,15 +378,17 @@ impl Large {
             color: TEXT,
         };
         let tier = self
-            .card
             .tier
             .map_or_else(String::new, |tier| format!("  ★ {tier}"));
-        let name = text(format!("{}{tier}", self.card.name), 15.0, 700);
-        let body = text(self.card.text.clone(), 13.0, 400);
-        let (margin, right) = (px(12.0), px(LARGE - 12.0));
+        let name = text(format!("{}{tier}", self.name), 15.0, 700);
+        let body = text(self.text.clone(), 13.0, 400);
+        let (margin, right) = (px(12.0), px(Large::WIDTH - 12.0));
         let name_bottom = margin + painter.height(&name, right - margin)?;
         let bottom = name_bottom + painter.height(&body, right - margin)? + 1.0;
-        let bitmap = Bitmap::new(px(LARGE).ceil() as i32, (bottom + margin).ceil() as i32)?;
+        let bitmap = Bitmap::new(
+            px(Large::WIDTH).ceil() as i32,
+            (bottom + margin).ceil() as i32,
+        )?;
         painter.paint(&bitmap, |painter| {
             let area = Rect {
                 x: 0,

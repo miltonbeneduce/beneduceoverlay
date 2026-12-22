@@ -1,6 +1,7 @@
 //! Tests that draw the statistics panels.
 
 use crate::{
+    browser::{Bar, Browser, Open, tests as browser},
     canvas::{Art, Painter, Picture},
     comps::{Click, Comps},
     heroes::Heroes,
@@ -8,6 +9,7 @@ use crate::{
     opponents::{Details, Labels, tests as opponents},
     pictures::{self, Key},
     session::{Session, tests as session},
+    table::{Buffs, Season, Stats, tests as table},
 };
 use bo_core::{
     game::{MatchView, Stage},
@@ -212,6 +214,117 @@ fn combat_panels_do_not_leak() {
         .draw(&painter)
         .unwrap();
     });
+}
+
+#[test]
+#[ignore = "measures memory, so run it alone"]
+fn table_and_browser_do_not_leak() {
+    let (painter, settings) = (Painter::new().unwrap(), Settings::default());
+    let (view, cards) = (table::view(), browser::many());
+    let art = Arc::new(Art {
+        width: 82,
+        height: 115,
+        pixels: vec![200; 82 * 115 * 4],
+    });
+    crate::canvas::assert_no_leak(|_| {
+        let stats = Stats::new(&view, Stage::Shop, &settings, 1.0).unwrap();
+        stats.draw(&painter).unwrap();
+        let buffs = Buffs::new(&view, Stage::Shop, &settings, 1.0).unwrap();
+        buffs.draw(&painter).unwrap();
+        let season = Season::new(&view, Stage::Shop, &settings, &cards, 1.0).unwrap();
+        season.draw(&painter).unwrap();
+        let open = Some(&browser::FIRST);
+        let bar = Bar::new(&view, Stage::Shop, &settings, open, Some((90, 9)), 1.0).unwrap();
+        bar.draw(&painter).unwrap();
+        let open = (&browser::FIRST, 0);
+        Browser::new(Stage::Shop, &settings, &cards, &[], open, false, 1.0, 310)
+            .unwrap()
+            .hover(Some((100, 180)), |keys| vec![Some(art.clone()); keys.len()])
+            .draw(&painter)
+            .unwrap();
+    });
+}
+
+/// Draws the player's side and the browser with real cards.
+#[test]
+#[ignore = "writes pictures for looking at, and downloads cards"]
+fn table_preview() {
+    let painter = Painter::new().unwrap();
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/preview/cache");
+    let store = Store::new(folder.into());
+    let (data, errors) = store.load(Bracket(100));
+    assert!(errors.is_empty(), "{errors:?}");
+    let (view, settings) = (table::view(), Settings::default());
+    let area = Rect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
+    let warp = |second, spells| Open::Timewarp { second, spells };
+    for (name, open, lobby, mouse) in [
+        (
+            "browser-tier",
+            Open::Tier {
+                tier: 4,
+                spells: false,
+            },
+            &LOBBY[..],
+            (120, 300),
+        ),
+        ("browser-warp", warp(true, false), &LOBBY, (300, 20)),
+        ("browser-search", Open::Search("dragon".into()), &[], (0, 0)),
+    ] {
+        let mut picture = Picture::new(1920, 1080);
+        let mut add = |bitmap: crate::canvas::Bitmap, place: &dyn Fn((i32, i32)) -> Rect| {
+            let place = place((bitmap.width, bitmap.height));
+            picture.add(&bitmap, place.x, place.y);
+        };
+        let stats = Stats::new(&view, Stage::Shop, &settings, 1.0).unwrap();
+        add(stats.draw(&painter).unwrap(), &|size| {
+            layout::minion_stats(area, size)
+        });
+        let buffs = Buffs::new(&view, Stage::Shop, &settings, 1.0).unwrap();
+        add(buffs.draw(&painter).unwrap(), &|size| {
+            layout::buffs(area, size)
+        });
+        let season = Season::new(&view, Stage::Shop, &settings, &data.cards, 1.0).unwrap();
+        add(season.draw(&painter).unwrap(), &|size| {
+            layout::counters(area, size, 1.0)
+        });
+        let bar = Bar::new(&view, Stage::Shop, &settings, Some(&open), None, 1.0).unwrap();
+        add(bar.draw(&painter).unwrap(), &|size| {
+            layout::bar(area, size, 1.0)
+        });
+        let room = layout::comps_room(area, 1.0);
+        let typing = matches!(open, Open::Search(_));
+        let shown = (&open, 0);
+        let browser = Browser::new(
+            Stage::Shop,
+            &settings,
+            &data.cards,
+            lobby,
+            shown,
+            typing,
+            1.0,
+            room,
+        )
+        .unwrap()
+        .hover(Some(mouse), |keys| {
+            let load = |(card, width): Key| Some(pictures::load(&store, &card, width));
+            keys.into_iter().map(load).collect()
+        });
+        let bitmap = browser.draw(&painter).unwrap();
+        assert!(bitmap.height <= room);
+        let list = layout::comps(area, (bitmap.width, bitmap.height), 1.0);
+        add(bitmap, &|size| layout::comps(area, size, 1.0));
+        if let Some((large, down)) = browser.enlarged() {
+            add(large.draw(&painter).unwrap(), &|size| {
+                layout::beside(area, list, down, size, 1.0)
+            });
+        }
+        picture.save(name);
+    }
 }
 
 /// Draws the panels about opponents with real cards.

@@ -7,6 +7,7 @@ use crate::{
     apm::Apm,
     clock::{elapsed_ms, line_clock_ms},
     offer::HeroOffer,
+    table::{self, Table},
 };
 use bg_state_engine::{Change, Combat, Minion, Phase, Snapshot, Tracker};
 use serde::{Deserialize, Serialize};
@@ -119,6 +120,10 @@ pub struct MatchView {
     pub outcomes: Arc<Vec<Outcome>>,
     /// Living and defeated opponents by place. Updated in the shop only, so it reveals nothing.
     pub opponents: Arc<Vec<Opponent>>,
+    /// The player's own side. Updated in the shop only.
+    pub table: Arc<Table>,
+    /// This match has the Timewarped Tavern.
+    pub timewarps: bool,
     /// Set as soon as the log says the match is over, which may be before the player has seen it.
     pub finished: Option<Arc<Finished>>,
 }
@@ -133,6 +138,8 @@ impl MatchView {
 
 /// Leaving a match skips the last animations, so their end is never logged.
 const LEFT_MATCH_AFTER: Duration = Duration::from_secs(10);
+/// Belongs to the game itself while the Timewarped Tavern is part of a match.
+const TIMEWARP_CARD: &[u8] = b"CardID=BG34_BlackMarket";
 /// How often the opponents are looked at in the shop.
 const OPPONENTS_EVERY_MS: u32 = 3_000;
 
@@ -154,6 +161,8 @@ pub struct Game {
     view: MatchView,
     match_number: u32,
     counted_actions: usize,
+    /// Where the log is, which may be ahead of the screen.
+    log_phase: Option<Phase>,
     matches: u64,
     opponents_at: Option<u32>,
     boards: BTreeMap<u8, Arc<SeenBoard>>,
@@ -193,19 +202,47 @@ impl Game {
             Change::Combat => self.fight_logged(),
             Change::None | Change::Triple => false,
         } | self.look_at_opponents(line);
+        // Set up at the start of the first turn.
+        let timewarps = self.view.turn <= 1
+            && !self.view.timewarps
+            && line
+                .windows(TIMEWARP_CARD.len())
+                .any(|part| part == TIMEWARP_CARD);
+        self.view.timewarps |= timewarps;
         // Heroes are only offered before the first turn.
         let picking = self.view.turn == 0
             && std::str::from_utf8(line).is_ok_and(|line| self.offer.ingest(line));
         if picking {
             self.view.offered = Arc::new(self.offer.heroes().map(str::to_owned).collect());
         }
-        changed || picking
+        changed || picking || timewarps
+    }
+
+    /// Looks at the player's own side. Call it when no more lines are waiting, because one action
+    /// takes many lines. Returns `true` when the view changed.
+    pub fn look_at_table(&mut self) -> bool {
+        if self.view.stage != Stage::Shop || self.log_phase != Some(Phase::Recruit) {
+            return false;
+        }
+        let raw = self.tracker.live_bg_counters();
+        let board = self.tracker.live_friendly_state().map(|own| own.board);
+        let table = Table {
+            board: minions(&board.unwrap_or_default()),
+            buffs: table::buffs(&raw),
+            deity: table::deity(&raw),
+        };
+        let changed = *self.view.table != table;
+        if changed {
+            self.view.table = Arc::new(table);
+        }
+        changed
     }
 
     fn phase_changed(&mut self, line: &[u8]) -> bool {
         let Some(snapshot) = self.tracker.snapshot() else {
             return false;
         };
+        self.log_phase = Some(snapshot.phase);
         let before = self.view.clone();
         if snapshot.match_number != self.match_number {
             self.match_number = snapshot.match_number;

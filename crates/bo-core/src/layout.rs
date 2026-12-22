@@ -85,6 +85,50 @@ pub fn below(above: Rect, hidden: bool, size: (i32, i32), scale: f32) -> Rect {
     }
 }
 
+/// Places the buttons of the minion browser along the right edge, above the comps.
+pub fn bar(game: Rect, size: (i32, i32), scale: f32) -> Rect {
+    Rect {
+        y: game.y + (50.0 * scale).round() as i32,
+        ..comps(game, size, scale)
+    }
+}
+
+/// Distance between two minions on the board at 1080 pixels.
+pub const MINION_PITCH: f32 = 138.0;
+
+/// Places the large stats between the player's minions and hero.
+pub fn minion_stats(game: Rect, size: (i32, i32)) -> Rect {
+    Rect {
+        x: game.x + (game.width - size.0) / 2,
+        y: game.y + (712.0 * board_scale(game)).round() as i32,
+        width: size.0,
+        height: size.1,
+    }
+}
+
+/// Places the buffs right of the hero power.
+pub fn buffs(game: Rect, size: (i32, i32)) -> Rect {
+    let scale = board_scale(game);
+    Rect {
+        x: game.x + game.width / 2 + (255.0 * scale).round() as i32,
+        y: game.y + (746.0 * scale).round() as i32,
+        width: size.0,
+        height: size.1,
+    }
+}
+
+/// Whether the mouse is where the game opens a large card over the stats and buffs: on the
+/// player's minions, hero or hand.
+pub fn near_own_cards(game: Rect, mouse: (i32, i32)) -> bool {
+    let scale = board_scale(game);
+    let x = ((mouse.0 - game.x) as f32 - game.width as f32 / 2.0) / scale;
+    let y = (mouse.1 - game.y) as f32 / scale;
+    let minions = x.abs() < 490.0 && (518.0..712.0).contains(&y);
+    let hero = (-96.0..253.0).contains(&x) && (734.0..961.0).contains(&y);
+    let hand = (-422.0..538.0).contains(&x) && (918.0..1080.0).contains(&y);
+    minions || hero || hand
+}
+
 /// Players in a lobby.
 pub const SEATS: u8 = 8;
 /// Distance between two portraits on the leaderboard, and the height of one, at 1080 pixels.
@@ -164,6 +208,22 @@ mod tests {
         assert_eq!(below(counters, true, (300, 30), 1.0).y, counters.y);
         // Near the bottom it moves up to stay visible.
         assert_eq!(beside(game, panel, 1200, (300, 400), 1.0).y, 1082);
+    }
+
+    #[test]
+    fn makes_way_for_the_games_own_cards() {
+        let game = Rect {
+            x: 1920,
+            y: 0,
+            width: 3840,
+            height: 2160,
+        };
+        assert_eq!(minion_stats(game, (840, 52)).x, 1920 + 1500);
+        assert_eq!(bar(game, (600, 60), 2.0).y, 100);
+        let near = |x, y| near_own_cards(game, (1920 + x, y));
+        assert!(near(1920, 1200) && near(1900, 1600) && near(1500, 2100));
+        assert!(!near(1920, 600) && !near(400, 1200) && !near(3500, 1700));
+        assert!(buffs(game, (300, 200)).y > minion_stats(game, (840, 52)).y + 52);
     }
 
     #[test]

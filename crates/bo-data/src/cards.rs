@@ -22,6 +22,12 @@ pub struct Card {
     pub all_tribes: bool,
     /// Can appear in Bob's normal shop.
     pub in_pool: bool,
+    /// Can appear in the Timewarped Tavern.
+    pub timewarp: bool,
+    /// A Tavern spell instead of a minion or hero.
+    pub spell: bool,
+    /// Only exists in Duos.
+    duos: bool,
     dbf: u32,
     /// For golden minions: the normal version.
     normal: Option<u32>,
@@ -63,7 +69,8 @@ impl Cards {
         let types: BTreeSet<Tribe> = seen
             .iter()
             .filter_map(|id| self.get(id))
-            .filter(|card| card.in_pool && !card.all_tribes && card.tribes.len() == 1)
+            .filter(|card| card.in_pool && !card.spell && !card.all_tribes)
+            .filter(|card| card.tribes.len() == 1)
             .map(|card| card.tribes[0])
             .collect();
         if types.len() == PER_LOBBY {
@@ -71,6 +78,62 @@ impl Cards {
         } else {
             Vec::new()
         }
+    }
+
+    /// What Bob can sell on this tier, sorted by type. `lobby` is empty while the types are unknown.
+    pub fn shop(&self, tier: u8, spells: bool, lobby: &[Tribe]) -> Vec<&Card> {
+        let of_tier = |card: &&Card| card.in_pool && card.tier == Some(tier);
+        sorted(self.for_sale(lobby).filter(of_tier), spells)
+    }
+
+    /// What the first or the second Timewarped Tavern can sell, sorted by type.
+    pub fn timewarps(&self, second: bool, spells: bool, lobby: &[Tribe]) -> Vec<&Card> {
+        let tier = if second { 5 } else { 3 };
+        let of_tier = |card: &&Card| card.timewarp && card.tier == Some(tier);
+        sorted(self.for_sale(lobby).filter(of_tier), spells)
+    }
+
+    fn for_sale<'a, 'b>(
+        &'a self,
+        lobby: &'b [Tribe],
+    ) -> impl Iterator<Item = &'a Card> + use<'a, 'b> {
+        self.list
+            .iter()
+            .filter(|card| !card.duos && card.normal.is_none())
+            .filter(|card| card.fits(lobby))
+    }
+
+    /// Cards whose name or text contains `text`. Names come first, then cards of this lobby.
+    pub fn search(&self, text: &str, lobby: &[Tribe]) -> Vec<&Card> {
+        let text = text.trim().to_lowercase();
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let mut found: Vec<_> = self
+            .for_sale(&[])
+            .filter(|card| card.in_pool || card.timewarp)
+            .filter_map(|card| {
+                let name = card.name.to_lowercase();
+                let rank = if name.split_whitespace().any(|word| word.starts_with(&text))
+                    || name.starts_with(&text)
+                {
+                    0
+                } else if name.contains(&text) {
+                    1
+                } else if card.text.to_lowercase().contains(&text) {
+                    2
+                } else {
+                    return None;
+                };
+                Some(((rank, !card.fits(lobby), card.timewarp, card.tier), card))
+            })
+            .collect();
+        found.sort_by(|(a, card), (b, other)| a.cmp(b).then_with(|| card.name.cmp(&other.name)));
+        found.into_iter().map(|(_, card)| card).collect()
+    }
+
+    pub fn by_dbf(&self, dbf: u32) -> Option<&Card> {
+        self.by_dbf.get(&dbf).map(|&index| &self.list[index])
     }
 
     pub fn list(&self) -> &[Card] {
@@ -87,6 +150,22 @@ impl Cards {
         let normal = card.normal.and_then(|dbf| self.by_dbf.get(&dbf));
         Some(normal.map_or(card, |&index| &self.list[index]))
     }
+}
+
+impl Card {
+    /// Whether it can appear in this lobby. Everything can while the types are unknown.
+    fn fits(&self, lobby: &[Tribe]) -> bool {
+        lobby.is_empty()
+            || self.tribes.is_empty()
+            || self.tribes.iter().any(|tribe| lobby.contains(tribe))
+    }
+}
+
+/// Minions or spells by type, those without one last.
+fn sorted<'a>(cards: impl Iterator<Item = &'a Card>, spells: bool) -> Vec<&'a Card> {
+    let mut list: Vec<_> = cards.filter(|card| card.spell == spells).collect();
+    list.sort_by_key(|card| (card.tribes.is_empty(), &card.tribes, &card.name));
+    list
 }
 
 /// One card as this app uses it, and as the fight simulator needs it.
@@ -129,6 +208,7 @@ struct RawCard {
     is_battlegrounds_pool_minion: bool,
     #[serde(default)]
     is_battlegrounds_pool_spell: bool,
+    battlegrounds_timewarp_card: Option<u32>,
     #[serde(default)]
     is_battlegrounds_buddy: bool,
     #[serde(default)]
@@ -182,6 +262,9 @@ impl RawCard {
         let wanted = match self.kind.as_deref()? {
             "HERO" => self.battlegrounds_hero,
             "MINION" => self.tech_level.is_some() || self.battlegrounds_normal_dbf_id.is_some(),
+            "BATTLEGROUND_SPELL" => {
+                self.is_battlegrounds_pool_spell || self.battlegrounds_timewarp_card.is_some()
+            }
             _ => false,
         };
         if !wanted {
@@ -196,14 +279,17 @@ impl RawCard {
         tribes.dedup();
         Some(Card {
             tier: self.tech_level,
-            text: if self.kind.as_deref() == Some("MINION") {
-                plain(&self.text)
-            } else {
+            text: if self.kind.as_deref() == Some("HERO") {
                 String::new()
+            } else {
+                plain(&self.text)
             },
+            spell: self.kind.as_deref() == Some("BATTLEGROUND_SPELL"),
+            timewarp: self.battlegrounds_timewarp_card.is_some(),
+            duos: self.is_battlegrounds_duos_exclusive,
             all_tribes: races().any(|race| race == "ALL"),
             tribes,
-            in_pool: self.is_battlegrounds_pool_minion,
+            in_pool: self.is_battlegrounds_pool_minion || self.is_battlegrounds_pool_spell,
             dbf: self.dbf_id,
             normal: self.battlegrounds_normal_dbf_id,
             id: self.id,
@@ -305,6 +391,37 @@ pub(crate) mod tests {
             [Tribe::Beast, Tribe::Undead]
         );
         assert!(cards.get("AMALGAM").unwrap().all_tribes);
+    }
+
+    #[test]
+    fn finds_what_can_be_bought() {
+        let file = r#"[
+            {"id":"BEAST","dbfId":1,"name":"Alley Cat","type":"MINION","techLevel":1,"race":"BEAST",
+             "isBattlegroundsPoolMinion":true,"text":"Summon a Tabbycat."},
+            {"id":"NEUTRAL","dbfId":2,"name":"Aid","type":"MINION","techLevel":1,
+             "isBattlegroundsPoolMinion":true},
+            {"id":"DUO","dbfId":3,"name":"Duo","type":"MINION","techLevel":1,
+             "isBattlegroundsPoolMinion":true,"isBattlegroundsDuosExclusive":true},
+            {"id":"SPELL","dbfId":4,"name":"Cat Food","type":"BATTLEGROUND_SPELL","techLevel":1,
+             "isBattlegroundsPoolSpell":true},
+            {"id":"WARP","dbfId":5,"name":"Timewarped Cat","type":"MINION","techLevel":5,
+             "race":"DEMON","battlegroundsTimewarpCard":1,"battlegroundsPremiumDbfId":6},
+            {"id":"WARP_G","dbfId":6,"name":"Timewarped Cat","type":"MINION","techLevel":5,
+             "race":"DEMON","battlegroundsTimewarpCard":1,"battlegroundsNormalDbfId":5}
+        ]"#;
+        let cards = Cards::split(parse(file.as_bytes()).unwrap()).0;
+        let ids = |list: Vec<&Card>| list.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(cards.shop(1, false, &[])), ["BEAST", "NEUTRAL"]);
+        assert_eq!(ids(cards.shop(1, false, &[Tribe::Demon])), ["NEUTRAL"]);
+        assert_eq!(ids(cards.shop(1, true, &[Tribe::Demon])), ["SPELL"]);
+        assert_eq!(ids(cards.timewarps(true, false, &[])), ["WARP"]);
+        assert!(cards.timewarps(false, false, &[]).is_empty());
+        assert!(cards.timewarps(true, false, &[Tribe::Beast]).is_empty());
+        let all = ids(cards.search(" CAT", &[Tribe::Demon]));
+        assert_eq!(all, ["SPELL", "WARP", "BEAST"]);
+        assert_eq!(ids(cards.search("tabby", &[])), ["BEAST"]);
+        assert!(cards.search(" ", &[]).is_empty());
+        assert_eq!(cards.by_dbf(5).unwrap().id, "WARP");
     }
 
     #[test]

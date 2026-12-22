@@ -32,11 +32,12 @@ type Ready = Arc<Mutex<HashMap<Key, Arc<Art>>>>;
 pub enum User {
     Comps,
     Opponent,
+    Browser,
 }
 
 pub struct Pictures {
     /// What each panel wants to show.
-    wanted: [Vec<Key>; 2],
+    wanted: [Vec<Key>; 3],
     requests: Sender<Vec<Key>>,
     ready: Ready,
 }

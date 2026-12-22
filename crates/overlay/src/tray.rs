@@ -1,7 +1,10 @@
 //! Tray icon and its menu.
 
 use anyhow::Result;
-use bo_core::{settings::Settings, tribe::Tribe};
+use bo_core::{
+    settings::{Panels, Settings},
+    tribe::Tribe,
+};
 use bo_data::Bracket;
 use windows::{
     Win32::{
@@ -27,20 +30,13 @@ pub const WM_TRAY: u32 = WM_APP + 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
-    ToggleTurn,
-    ToggleApm,
-    ToggleHeroes,
-    ToggleComps,
-    ToggleOdds,
-    ToggleLuck,
-    ToggleOpponentLabels,
-    ToggleOpponents,
+    /// Index in [`Panels::SWITCHES`].
+    Panel(usize),
     Bracket(Bracket),
     Tribe(Tribe),
     DetectTribes,
     ReadMemory(bool),
     ReadRating(bool),
-    ToggleSession,
     ToggleBackground,
     OpenSettings,
     Quit,
@@ -127,38 +123,12 @@ impl Builder {
     }
 
     fn fill(&mut self, root: HMENU, menu: &Menu) -> Result<()> {
-        let panels = &menu.settings.panels;
         note(root, menu.status)?;
         line(root)?;
-        self.item(
-            root,
-            "Hero statistics",
-            panels.heroes,
-            Command::ToggleHeroes,
-        )?;
-        self.item(root, "Comp statistics", panels.comps, Command::ToggleComps)?;
-        self.item(root, "Fight odds", panels.odds, Command::ToggleOdds)?;
-        self.item(root, "Luck", panels.luck, Command::ToggleLuck)?;
-        self.item(
-            root,
-            "Opponents' tier and type",
-            panels.opponent_labels,
-            Command::ToggleOpponentLabels,
-        )?;
-        self.item(
-            root,
-            "Opponents' last board",
-            panels.opponents,
-            Command::ToggleOpponents,
-        )?;
-        self.item(
-            root,
-            "Session recap",
-            panels.session,
-            Command::ToggleSession,
-        )?;
-        self.item(root, "Turn counter", panels.turn, Command::ToggleTurn)?;
-        self.item(root, "Actions per minute", panels.apm, Command::ToggleApm)?;
+        let mut panels = menu.settings.panels.clone();
+        for (index, (name, switch)) in Panels::SWITCHES.iter().enumerate() {
+            self.item(root, name, *switch(&mut panels), Command::Panel(index))?;
+        }
         line(root)?;
 
         let players = submenu(root, "Statistics from")?;

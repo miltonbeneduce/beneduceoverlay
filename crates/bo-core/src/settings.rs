@@ -41,6 +41,39 @@ pub struct Panels {
     pub opponents: bool,
     /// Matches of this session, on the Battlegrounds screen.
     pub session: bool,
+    /// Buttons that open every minion and spell of a tier.
+    pub browser: bool,
+    /// Ctrl+F opens a card search during a match.
+    pub search: bool,
+    /// Large attack and health below the player's own minions.
+    pub minion_stats: bool,
+    pub buffs: bool,
+    /// The player's deity, and when the next Timewarped Tavern opens.
+    pub deity: bool,
+}
+
+/// Name of a switch and where it is stored.
+pub type Switch = (&'static str, fn(&mut Panels) -> &mut bool);
+
+impl Panels {
+    pub const SWITCHES: [Switch; 14] = [
+        ("Hero statistics", |panels| &mut panels.heroes),
+        ("Comp statistics", |panels| &mut panels.comps),
+        ("Fight odds", |panels| &mut panels.odds),
+        ("Luck", |panels| &mut panels.luck),
+        ("Opponents' tier and type", |panels| {
+            &mut panels.opponent_labels
+        }),
+        ("Opponents' last board", |panels| &mut panels.opponents),
+        ("Minion browser", |panels| &mut panels.browser),
+        ("Card search (Ctrl+F)", |panels| &mut panels.search),
+        ("Large minion stats", |panels| &mut panels.minion_stats),
+        ("Buff counters", |panels| &mut panels.buffs),
+        ("Deity and timewarps", |panels| &mut panels.deity),
+        ("Session recap", |panels| &mut panels.session),
+        ("Turn counter", |panels| &mut panels.turn),
+        ("Actions per minute", |panels| &mut panels.apm),
+    ];
 }
 
 impl Default for Settings {
@@ -70,6 +103,11 @@ impl Default for Panels {
             opponent_labels: true,
             opponents: true,
             session: true,
+            browser: true,
+            search: true,
+            minion_stats: true,
+            buffs: true,
+            deity: true,
         }
     }
 }
@@ -126,6 +164,17 @@ fn parse_rgb(text: &str) -> Option<[f32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_panel_has_its_own_switch() {
+        let mut panels = Panels::default();
+        for (_, switch) in Panels::SWITCHES {
+            *switch(&mut panels) ^= true;
+        }
+        let text = toml::to_string(&panels).unwrap();
+        assert_eq!(text.matches("false").count(), Panels::SWITCHES.len());
+        assert!(!text.contains("true"));
+    }
 
     #[test]
     fn round_trips_and_fills_missing_fields() {

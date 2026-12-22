@@ -28,7 +28,7 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 /// Far above the largest file (about 61 MB), so a broken answer cannot fill the memory.
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 /// Raised when the stored format changes, so old files are downloaded again.
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 4;
 
 /// Everything the panels need, for one bracket.
 #[derive(Debug, Default)]

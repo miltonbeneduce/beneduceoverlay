@@ -10,10 +10,10 @@ use windows::{
         UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, FindWindowW, GetClientRect, GetCursorPos,
             GetForegroundWindow, GetSystemMetrics, HWND_TOPMOST, IsIconic, SM_CXSCREEN,
-            SM_CYSCREEN, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-            SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WINDOW_EX_STYLE,
-            WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-            WS_POPUP,
+            SM_CYSCREEN, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+            SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow, ULW_ALPHA,
+            UpdateLayeredWindow, WINDOW_EX_STYLE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
     core::{PCWSTR, w},
@@ -62,12 +62,30 @@ impl Panel {
         self.hwnd == hwnd
     }
 
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    /// Whether typed text goes to this panel.
+    pub fn has_focus(&self) -> bool {
+        // SAFETY: no arguments.
+        self.visible && unsafe { GetForegroundWindow() } == self.hwnd
+    }
+
+    pub fn take_focus(&self) {
+        focus(self.hwnd);
+    }
+
     /// Shows the panel at `position`. Pass a bitmap only when the content changed.
     pub fn show(&mut self, position: Rect, content: Option<&Bitmap>) -> Result<()> {
-        if content.is_some() || self.position != Some(position) {
+        if let Some(bitmap) = content {
             let origin = POINT {
                 x: position.x,
                 y: position.y,
+            };
+            let size = SIZE {
+                cx: bitmap.width,
+                cy: bitmap.height,
             };
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
@@ -75,26 +93,36 @@ impl Panel {
                 AlphaFormat: AC_SRC_ALPHA as u8,
                 ..Default::default()
             };
-            let size = content.map(|bitmap| SIZE {
-                cx: bitmap.width,
-                cy: bitmap.height,
-            });
             // SAFETY: every pointer refers to a local that outlives the call.
             unsafe {
                 UpdateLayeredWindow(
                     self.hwnd,
                     None,
                     Some(&origin),
-                    size.as_ref().map(|size| size as *const SIZE),
-                    content.map(|bitmap| bitmap.dc),
-                    content.map(|_| &POINT { x: 0, y: 0 } as *const POINT),
+                    Some(&size),
+                    Some(bitmap.dc),
+                    Some(&POINT { x: 0, y: 0 }),
                     COLORREF(0),
-                    content.map(|_| &blend as *const BLENDFUNCTION),
+                    Some(&blend),
                     ULW_ALPHA,
                 )?;
             }
-            self.position = Some(position);
+        } else if self.position != Some(position) {
+            // UpdateLayeredWindow refuses to only move a window.
+            // SAFETY: the window belongs to this thread.
+            unsafe {
+                SetWindowPos(
+                    self.hwnd,
+                    None,
+                    position.x,
+                    position.y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                )?;
+            }
         }
+        self.position = Some(position);
         if !self.visible {
             // SAFETY: the window belongs to this thread.
             unsafe {
@@ -131,6 +159,7 @@ impl Drop for Panel {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameWindow {
+    pub hwnd: HWND,
     pub area: Rect,
     pub foreground: bool,
 }
@@ -157,6 +186,7 @@ pub fn find_game() -> GameState {
             return GameState::Minimized;
         }
         GameState::Open(GameWindow {
+            hwnd,
             area: Rect {
                 x: origin.x,
                 y: origin.y,
@@ -166,6 +196,12 @@ pub fn find_game() -> GameState {
             foreground: GetForegroundWindow() == hwnd,
         })
     }
+}
+
+/// Lets the user type into this window.
+pub fn focus(hwnd: HWND) {
+    // SAFETY: Windows refuses harmlessly if the window is gone or the user is busy elsewhere.
+    let _ = unsafe { SetForegroundWindow(hwnd) };
 }
 
 /// Where the mouse is on the screen.
@@ -181,6 +217,7 @@ pub fn primary_screen() -> GameWindow {
     // SAFETY: no arguments that could be invalid.
     let (width, height) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
     GameWindow {
+        hwnd: HWND::default(),
         area: Rect {
             x: 0,
             y: 0,
@@ -188,5 +225,33 @@ pub fn primary_screen() -> GameWindow {
             height,
         },
         foreground: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+
+    #[test]
+    fn a_panel_moves_without_being_drawn_again() {
+        // A window class every program has.
+        let mut panel = Panel::new(w!("Static"), false).unwrap();
+        let bitmap = Bitmap::new(30, 20).unwrap();
+        let at = |x, y| Rect {
+            x,
+            y,
+            width: 30,
+            height: 20,
+        };
+        panel.show(at(10, 10), Some(&bitmap)).unwrap();
+        panel.show(at(50, 70), None).unwrap();
+        let mut rect = RECT::default();
+        // SAFETY: the window exists and `rect` outlives the call.
+        unsafe { GetWindowRect(panel.hwnd, &mut rect).unwrap() };
+        assert_eq!(
+            (rect.left, rect.top, rect.right, rect.bottom),
+            (50, 70, 80, 90)
+        );
     }
 }

@@ -15,6 +15,13 @@ Status: early development. Working today:
   the odds promised in this match
 - **Opponents**: tavern tier and main minion type beside each portrait on the leaderboard. Hold the
   mouse on a portrait to see their triples and the board from your last fight against them
+- **Minion browser**: buttons for each tier open every minion and Tavern spell this lobby can have,
+  as real cards. "Warp" does the same for the Timewarped Tavern on turns 6 and 9
+- **Card search**: press Ctrl+F during a match (or click "Find") and type a name or a word from the
+  card. Enter gives the keyboard back to the game, Esc closes the search
+- **Large minion stats** below your own minions, and **buff counters** beside your hero power: Blood
+  Gems, Tavern spell bonus, extra stats in the shop, gold next turn and more. Both only in the shop
+- **Deity and timewarps**: the size of your deity once you have one, and when the next timewarp comes
 - **Session recap** on the Battlegrounds screen: rating, places, average and luck since your last
   break of three hours
 - **History** of every match with both boards, odds and result of each fight. It includes matches

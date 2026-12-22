@@ -78,7 +78,7 @@ pub fn follow_live(shared: Shared, wake: impl Fn() + Send + 'static) {
 
 fn follow(logs: &Path, shared: &Shared, wake: &impl Fn()) -> Result<(), String> {
     let mut game = Game::default();
-    let mut changed = false;
+    let (mut changed, mut lines) = (false, false);
     let in_match = Cell::new(false);
     follow_latest_with_poll(
         logs,
@@ -95,9 +95,15 @@ fn follow(logs: &Path, shared: &Shared, wake: &impl Fn()) -> Result<(), String> 
                 in_match.set(false);
                 wake();
             }
-            LatestUpdate::Line { bytes, .. } => changed |= game.ingest(bytes),
+            LatestUpdate::Line { bytes, .. } => {
+                changed |= game.ingest(bytes);
+                lines = true;
+            }
             LatestUpdate::CaughtUp => {
                 shared.touch(None);
+                if std::mem::take(&mut lines) {
+                    changed |= game.look_at_table();
+                }
                 if std::mem::take(&mut changed) {
                     shared.publish(game.view());
                     in_match.set(game.view().stage != Stage::Idle);
@@ -154,6 +160,10 @@ fn play(path: &Path, speed: f32, shared: &Shared, wake: &impl Fn()) -> std::io::
             let gap = elapsed_ms(previous.unwrap_or(now), now);
             // Out-of-order lines look like a gap of almost a day.
             if (50..3_600_000).contains(&gap) {
+                if game.look_at_table() {
+                    shared.publish(game.view());
+                    wake();
+                }
                 thread::sleep(Duration::from_millis(u64::from(gap)).div_f32(speed));
             }
             if gap < 3_600_000 {

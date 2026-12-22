@@ -2,6 +2,7 @@
 
 use crate::{
     Options,
+    browser::{self, Bar, Browser, Open},
     canvas::{Bitmap, Painter},
     comps::{Click, Comps, Large},
     counters::Counters,
@@ -15,6 +16,7 @@ use crate::{
     session::Session,
     source::{self, Latest, Shared},
     stats::Stats,
+    table::{self, Buffs, Season},
     tray::{self, Command, Menu, Tray, WM_TRAY},
     window::{self, GameState, GameWindow, Panel},
 };
@@ -24,7 +26,7 @@ use bo_core::{
     game::{MatchView, Stage},
     layout::{self, Rect},
     logging::{LogSetup, ensure_power_logging, log_size_unlimited},
-    settings::{self, Settings},
+    settings::{self, Panels, Settings},
     tribe::Tribe,
 };
 use bo_data::{cards::Cards, store::Data};
@@ -44,15 +46,20 @@ use windows::{
         UI::{
             Controls::WM_MOUSELEAVE,
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
-            Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
+            Input::Ime::ImmDisableIME,
+            Input::KeyboardAndMouse::{
+                MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, TME_LEAVE, TRACKMOUSEEVENT,
+                TrackMouseEvent, UnregisterHotKey,
+            },
             Shell::ShellExecuteW,
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, IDC_HAND, IDYES,
                 LoadCursorW, MA_NOACTIVATE, MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND,
                 MB_YESNO, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
                 RegisterWindowMessageW, SW_SHOWNORMAL, SetTimer, TranslateMessage, WINDOW_EX_STYLE,
-                WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-                WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_POPUP,
+                WM_APP, WM_CHAR, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDOWN,
+                WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP,
+                WM_TIMER, WNDCLASSW, WS_POPUP,
             },
         },
     },
@@ -62,6 +69,7 @@ use windows::{
 const CLASS: PCWSTR = w!("BeneduceOverlay");
 const WM_UPDATE: u32 = WM_APP + 2;
 const TICK: usize = 1;
+const SEARCH_KEY: i32 = 1;
 /// How often the overlay checks where the game window is.
 const ACTIVE_MS: u32 = 100;
 const WAITING_MS: u32 = 1000;
@@ -92,8 +100,19 @@ struct App {
     pictures: Pictures,
     /// Match and name of the comp the player chose.
     chosen: Option<(u64, String)>,
-    /// Mouse position inside the comp panel.
-    mouse: Option<(i32, i32)>,
+    bar: Slot<Bar>,
+    browser: Slot<Browser>,
+    /// Match, content and page of the open browser.
+    browse: Option<(u64, Open, usize)>,
+    minion_stats: Slot<table::Stats>,
+    buffs: Slot<Buffs>,
+    season: Slot<Season>,
+    /// Whether the search key belongs to this program right now. `None` if another one has it.
+    search_key: Option<bool>,
+    /// The game's window, to give the focus back to.
+    game: Option<HWND>,
+    /// The panel under the mouse, and the position inside it.
+    mouse: Option<(HWND, (i32, i32))>,
     /// The match the statistics were last checked for.
     checked_match: Option<u64>,
     tray: Tray,
@@ -154,6 +173,8 @@ pub fn run(options: Options) -> Result<()> {
     // SAFETY: called first, before any window exists.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        // Otherwise typing into the card search opens helper windows for other scripts.
+        let _ = ImmDisableIME(u32::MAX);
     }
     let replaying = options.replay.is_some();
     // The mutex handle stays open until the process ends.
@@ -217,6 +238,14 @@ pub fn run(options: Options) -> Result<()> {
         lobby: Lobby::new(wake),
         pictures: Pictures::new(wake),
         chosen: None,
+        bar: Slot::new(true)?,
+        browser: Slot::new(true)?,
+        browse: None,
+        minion_stats: Slot::new(false)?,
+        buffs: Slot::new(false)?,
+        season: Slot::new(false)?,
+        search_key: Some(false),
+        game: None,
         mouse: None,
         checked_match: None,
         game_seen: None,
@@ -406,8 +435,10 @@ impl App {
                 self.game_seen = Some(Instant::now());
                 None
             }
-            GameState::Open(game) => {
+            GameState::Open(mut game) => {
                 self.game_seen = Some(Instant::now());
+                self.game = Some(game.hwnd);
+                game.foreground |= self.browser.panel.has_focus();
                 (game.foreground || !self.settings.hide_in_background).then_some(game)
             }
         }
@@ -436,7 +467,14 @@ impl App {
             .lobby
             .tribes(&latest.view, self.may_read_memory(), &data.cards);
         let session = self.record(&latest, stage, &lobby, &data);
+        let playing = matches!(stage, Stage::HeroPick | Stage::Shop | Stage::Combat);
+        self.follow_search_key(playing && game.is_some_and(|game| game.foreground));
         let Some(game) = game else {
+            self.bar.panel.hide();
+            self.browser.panel.hide();
+            self.minion_stats.panel.hide();
+            self.buffs.panel.hide();
+            self.season.panel.hide();
             self.session.panel.hide();
             self.counters.panel.hide();
             self.heroes.panel.hide();
@@ -489,12 +527,22 @@ impl App {
             |size| layout::odds(game.area, size, scale),
         )?;
         let above = layout::counters(game.area, self.counters.size, scale);
+        let luck = LuckPanel::new(&latest.view, stage, &self.settings, odds, scale);
+        let no_luck = luck.is_none();
         self.luck.update(
-            LuckPanel::new(&latest.view, stage, &self.settings, odds, scale),
+            luck,
             |content| content.draw(painter),
             |size| layout::below(above, no_counters, size, scale),
         )?;
+        let above = layout::below(above, no_counters, self.luck.size, scale);
+        self.season.update(
+            Season::new(&latest.view, stage, &self.settings, &data.cards, scale),
+            |content| content.draw(painter),
+            |size| layout::below(above, no_luck, size, scale),
+        )?;
         self.show_opponents(&latest.view, stage, &data.cards, game, scale)?;
+        self.show_browser(&latest.view, stage, &data.cards, &lobby, game, scale)?;
+        self.show_table(&latest.view, stage, game, scale)?;
         let painter = &self.painter;
         let own = |hero: &str| self.history.hero(hero).map(|own| (own.games, own.place));
         self.heroes.update(
@@ -516,29 +564,202 @@ impl App {
             .filter(|(id, _)| *id == latest.view.id)
             .map(|(_, comp)| comp.as_str());
         let room = layout::comps_room(game.area, scale);
-        let comps = Comps::new(stage, &self.settings, &data, &lobby, scale, room).map(|comps| {
-            comps
-                .choose(chosen, |cards| self.pictures.get(User::Comps, cards))
-                .hover(self.mouse)
-        });
-        let large = comps.as_ref().and_then(Comps::enlarged);
-        let hidden = comps.is_none();
+        let mouse = self.mouse_in(&self.comps.panel);
+        // The browser opens at the same place.
+        let comps = Comps::new(stage, &self.settings, &data, &lobby, scale, room)
+            .filter(|_| !self.browser.panel.is_visible())
+            .map(|comps| {
+                comps
+                    .choose(chosen, |cards| self.pictures.get(User::Comps, cards))
+                    .hover(mouse)
+            });
+        if !playing {
+            self.pictures.get(User::Comps, Vec::new());
+        }
+        let painter = &self.painter;
+        let mut large = comps.as_ref().and_then(Comps::enlarged);
         self.comps.update(
             comps,
             |content| content.draw(painter),
             |size| layout::comps(game.area, size, scale),
         )?;
-        if hidden {
-            // Windows does not report that the mouse left a panel that disappeared.
-            self.mouse = None;
+        let mut list = layout::comps(game.area, self.comps.size, scale);
+        if self.browser.panel.is_visible() {
+            large = self.browser.shown.as_ref().and_then(Browser::enlarged);
+            list = layout::comps(game.area, self.browser.size, scale);
         }
-        let list = layout::comps(game.area, self.comps.size, scale);
         let down = large.as_ref().map_or(0, |(_, down)| *down);
         self.large.update(
             large.map(|(card, _)| card),
             |content| content.draw(painter),
             |size| layout::beside(game.area, list, down, size, scale),
+        )?;
+        // Windows does not report that the mouse left a panel that disappeared.
+        let panels = [&self.comps.panel, &self.bar.panel, &self.browser.panel];
+        if let Some((hwnd, _)) = self.mouse
+            && !panels
+                .iter()
+                .any(|panel| panel.is(hwnd) && panel.is_visible())
+        {
+            self.mouse = None;
+        }
+        Ok(())
+    }
+
+    fn mouse_in(&self, panel: &Panel) -> Option<(i32, i32)> {
+        self.mouse
+            .filter(|(hwnd, _)| panel.is(*hwnd))
+            .map(|(_, position)| position)
+    }
+
+    /// The minions, buffs and hero of the player.
+    fn show_table(
+        &mut self,
+        view: &MatchView,
+        stage: Stage,
+        game: GameWindow,
+        scale: f32,
+    ) -> Result<()> {
+        let painter = &self.painter;
+        let covered = window::mouse()
+            .filter(|_| game.foreground)
+            .is_some_and(|mouse| layout::near_own_cards(game.area, mouse));
+        let board = layout::board_scale(game.area);
+        self.minion_stats.update(
+            table::Stats::new(view, stage, &self.settings, board).filter(|_| !covered),
+            |content| content.draw(painter),
+            |size| layout::minion_stats(game.area, size),
+        )?;
+        self.buffs.update(
+            // The open browser needs the same room.
+            Buffs::new(view, stage, &self.settings, scale)
+                .filter(|_| !covered && !self.browser.panel.is_visible()),
+            |content| content.draw(painter),
+            |size| layout::buffs(game.area, size),
         )
+    }
+
+    fn show_browser(
+        &mut self,
+        view: &MatchView,
+        stage: Stage,
+        cards: &Cards,
+        lobby: &[Tribe],
+        game: GameWindow,
+        scale: f32,
+    ) -> Result<()> {
+        let painter = &self.painter;
+        if self.browse.as_ref().is_some_and(|(id, ..)| *id != view.id) {
+            self.browse = None;
+        }
+        let open = self.browse.as_ref().map(|(_, open, page)| (open, *page));
+        let mouse = self.mouse_in(&self.bar.panel);
+        let shown = open.map(|(open, _)| open);
+        self.bar.update(
+            Bar::new(view, stage, &self.settings, shown, mouse, scale),
+            |content| content.draw(painter),
+            |size| layout::bar(game.area, size, scale),
+        )?;
+        let mouse = self.mouse_in(&self.browser.panel);
+        let typing = self.browser.panel.has_focus();
+        let room = layout::comps_room(game.area, scale);
+        let browser = open.and_then(|open| {
+            let settings = &self.settings;
+            Browser::new(stage, settings, cards, lobby, open, typing, scale, room)
+        });
+        let mut load = |cards| self.pictures.get(User::Browser, cards);
+        let browser = match browser {
+            Some(browser) => Some(browser.hover(mouse, load)),
+            None => {
+                load(Vec::new());
+                None
+            }
+        };
+        if browser.is_none() && typing {
+            // The match ended while the user was typing.
+            window::focus(game.hwnd);
+        }
+        self.browser.update(
+            browser,
+            |content| content.draw(painter),
+            |size| layout::comps(game.area, size, scale),
+        )
+    }
+
+    /// Takes Ctrl+F only while the game is in front and a match runs, so it works everywhere else.
+    fn follow_search_key(&mut self, wanted: bool) {
+        let wanted = wanted && self.settings.panels.search && !self.replaying;
+        let Some(registered) = self.search_key.filter(|&registered| registered != wanted) else {
+            return;
+        };
+        // SAFETY: the window belongs to this thread and outlives the registration.
+        unsafe {
+            if registered {
+                let _ = UnregisterHotKey(Some(self.hwnd), SEARCH_KEY);
+                self.search_key = Some(false);
+                return;
+            }
+            let keys = MOD_CONTROL | MOD_NOREPEAT;
+            let result = RegisterHotKey(Some(self.hwnd), SEARCH_KEY, keys, u32::from(b'F'));
+            self.search_key = result.is_ok().then_some(true);
+        }
+        if self.search_key.is_none() {
+            self.tray
+                .notify("Another program uses Ctrl+F, so it does not open the card search.");
+        }
+    }
+
+    /// Opens something in the browser, or closes it.
+    fn browse(&mut self, open: Option<Open>) {
+        let searching = matches!(open, Some(Open::Search(_)));
+        if !searching
+            && self.browser.panel.has_focus()
+            && let Some(game) = self.game
+        {
+            window::focus(game);
+        }
+        self.browse = open.map(|open| (self.shared.get().view.id, open, 0));
+        self.tick();
+        if searching && self.browser.panel.is_visible() {
+            self.browser.panel.take_focus();
+            self.tick();
+        }
+    }
+
+    fn typed(&mut self, hwnd: HWND, letter: char) {
+        if !self.browser.panel.is(hwnd) {
+            return;
+        }
+        let Some((_, open, page)) = &mut self.browse else {
+            return;
+        };
+        *page = 0;
+        if letter == '\r' {
+            // Done typing: the game gets its keys back and the result stays open.
+            if let Some(game) = self.game {
+                window::focus(game);
+            }
+        } else if !open.typed(letter) {
+            self.browse(None);
+            return;
+        }
+        self.tick();
+    }
+
+    fn turn_page(&mut self, hwnd: HWND, forward: bool) {
+        if self.browser.panel.is(hwnd)
+            && let Some(browser::Click::Page(page)) =
+                self.browser.shown.as_ref().and_then(|b| b.turned(forward))
+        {
+            self.go_to(page);
+        }
+    }
+
+    fn go_to(&mut self, page: usize) {
+        if let Some((.., current)) = &mut self.browse {
+            *current = page;
+        }
+        self.tick();
     }
 
     /// Saves finished matches and returns those of this session.
@@ -601,10 +822,13 @@ impl App {
     }
 
     fn mouse_moved(&mut self, hwnd: HWND, position: Option<(i32, i32)>) {
-        if !self.comps.panel.is(hwnd) || self.mouse == position {
+        let before = self.mouse.filter(|(other, _)| *other == hwnd);
+        let now = position.map(|position| (hwnd, position));
+        let clickable = [&self.comps.panel, &self.bar.panel, &self.browser.panel];
+        if before == now || !clickable.iter().any(|panel| panel.is(hwnd)) {
             return;
         }
-        if self.mouse.is_none() {
+        if before.is_none() {
             // Asks Windows for one WM_MOUSELEAVE.
             let mut track = TRACKMOUSEEVENT {
                 cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -615,11 +839,30 @@ impl App {
             // SAFETY: `track` is fully initialised and outlives the call.
             let _ = unsafe { TrackMouseEvent(&mut track) };
         }
-        self.mouse = position;
+        self.mouse = now;
         self.tick();
     }
 
     fn clicked(&mut self, hwnd: HWND, position: (i32, i32)) {
+        if self.bar.panel.is(hwnd) {
+            let Some(open) = self.bar.shown.as_ref().and_then(|b| b.click(position)) else {
+                return;
+            };
+            let current = self.browse.as_ref().map(|(_, current, _)| current);
+            let close = current.is_some_and(|current| current.same_button(&open));
+            self.browse((!close).then_some(open));
+            return;
+        }
+        if self.browser.panel.is(hwnd) {
+            let click = self.browser.shown.as_ref().and_then(|b| b.click(position));
+            match click {
+                Some(browser::Click::Open(open)) => self.browse(Some(open)),
+                Some(browser::Click::Page(page)) => self.go_to(page),
+                Some(browser::Click::Close) => self.browse(None),
+                None => {}
+            }
+            return;
+        }
         if !self.comps.panel.is(hwnd) {
             return;
         }
@@ -684,14 +927,7 @@ impl App {
 
     fn command(&mut self, command: Command) {
         match command {
-            Command::ToggleTurn => self.settings.panels.turn ^= true,
-            Command::ToggleApm => self.settings.panels.apm ^= true,
-            Command::ToggleHeroes => self.settings.panels.heroes ^= true,
-            Command::ToggleComps => self.settings.panels.comps ^= true,
-            Command::ToggleOdds => self.settings.panels.odds ^= true,
-            Command::ToggleLuck => self.settings.panels.luck ^= true,
-            Command::ToggleOpponentLabels => self.settings.panels.opponent_labels ^= true,
-            Command::ToggleOpponents => self.settings.panels.opponents ^= true,
+            Command::Panel(index) => *Panels::SWITCHES[index].1(&mut self.settings.panels) ^= true,
             Command::Bracket(bracket) => {
                 self.settings.bracket = bracket.0;
                 self.stats.load(bracket.0);
@@ -700,7 +936,6 @@ impl App {
             Command::DetectTribes => self.lobby.clear_manual(),
             Command::ReadMemory(allowed) => self.settings.read_memory = Some(allowed),
             Command::ReadRating(allowed) => self.settings.read_rating = Some(allowed),
-            Command::ToggleSession => self.settings.panels.session ^= true,
             Command::ToggleBackground => self.settings.hide_in_background ^= true,
             Command::OpenSettings => {}
             Command::Quit => {
@@ -803,6 +1038,19 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -
         // The press decides, so dropping a dragged card on the panel does nothing.
         WM_LBUTTONDOWN => {
             with_app(|app| app.clicked(hwnd, position(l)));
+        }
+        WM_MOUSEWHEEL => {
+            let down = ((w.0 >> 16) as u16 as i16) < 0;
+            with_app(|app| app.turn_page(hwnd, down));
+        }
+        WM_CHAR => {
+            // Letters outside the basic plane come in two parts, and no card needs them.
+            if let Some(letter) = char::from_u32(w.0 as u32) {
+                with_app(|app| app.typed(hwnd, letter));
+            }
+        }
+        WM_HOTKEY => {
+            with_app(|app| app.browse(Some(Open::Search(String::new()))));
         }
         // The game keeps the focus.
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
