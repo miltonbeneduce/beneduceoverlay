@@ -54,6 +54,18 @@ pub fn comps(game: Rect, size: (i32, i32), scale: f32) -> Rect {
     }
 }
 
+/// Places something to the left of `panel`, `down` pixels below its top but always on screen.
+pub fn beside(game: Rect, panel: Rect, down: i32, size: (i32, i32), scale: f32) -> Rect {
+    let margin = (8.0 * scale).round() as i32;
+    let lowest = game.y + game.height - size.1 - margin;
+    Rect {
+        x: panel.x - size.0 - margin,
+        y: (panel.y + down).min(lowest).max(game.y),
+        width: size.0,
+        height: size.1,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,5 +86,9 @@ mod tests {
         assert_eq!((panel.x, panel.y), (880, 66));
         let panel = comps(game, (300, 600), scale);
         assert_eq!((panel.x, panel.y), (2352, 170));
+        assert_eq!(beside(game, panel, 100, (300, 400), 1.0).x, 2044);
+        assert_eq!(beside(game, panel, 100, (300, 400), 1.0).y, 270);
+        // Near the bottom it moves up to stay visible.
+        assert_eq!(beside(game, panel, 1200, (300, 400), 1.0).y, 1082);
     }
 }

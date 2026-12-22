@@ -19,7 +19,7 @@ use std::{
 
 const CARDS_URL: &str = "https://api.hearthstonejson.com/v1/latest/enUS/cards.json";
 const STATS_URL: &str = "https://static.zerotoheroes.com/api/bgs";
-const PICTURES_URL: &str = "https://art.hearthstonejson.com/v1/256x";
+const PICTURES_URL: &str = "https://art.hearthstonejson.com/v1/bgs/latest/enUS/512x";
 const MAX_PICTURE_BYTES: u64 = 4 * 1024 * 1024;
 /// Firestone marks its files as valid for 8 hours.
 const REFRESH: Duration = Duration::from_secs(8 * 60 * 60);
@@ -115,19 +115,19 @@ impl Store {
         (data, errors)
     }
 
-    /// A card's artwork as a JPEG file, downloaded once and then kept.
+    /// The whole card as it looks in the game, as a PNG file. Downloaded once and then kept.
     pub fn picture(&self, card: &str) -> Result<Vec<u8>> {
         // The id becomes part of a path, so allow nothing that could leave the folder.
         if card.is_empty() || !card.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             bail!("unusual card id {card:?}");
         }
-        let file = self.folder.join("art").join(format!("{card}.jpg"));
+        let file = self.folder.join("cards").join(format!("{card}.png"));
         if let Ok(bytes) = fs::read(&file) {
             return Ok(bytes);
         }
         let response = self
             .agent
-            .get(format!("{PICTURES_URL}/{card}.jpg"))
+            .get(format!("{PICTURES_URL}/{card}.png"))
             .call()?;
         let mut bytes = Vec::new();
         response
@@ -136,9 +136,8 @@ impl Store {
             .limit(MAX_PICTURE_BYTES)
             .reader()
             .read_to_end(&mut bytes)?;
-        // JPEG files always start with these bytes.
-        if !bytes.starts_with(&[0xFF, 0xD8]) {
-            bail!("the picture of {card} is not a JPEG file");
+        if !bytes.starts_with(b"\x89PNG") {
+            bail!("the picture of {card} is not a PNG file");
         }
         replace(&file, &bytes)?;
         Ok(bytes)
@@ -277,12 +276,12 @@ mod tests {
     fn picture_names_cannot_leave_the_folder() {
         let folder = tempfile::tempdir().unwrap();
         let store = Store::new(folder.path().join("cache"));
-        fs::write(folder.path().join("secret.jpg"), "x").unwrap();
+        fs::write(folder.path().join("secret.png"), "x").unwrap();
         for id in ["", "../../secret", "a/b", "a\\b", "C:secret"] {
             assert!(store.picture(id).is_err(), "{id}");
         }
-        fs::create_dir_all(folder.path().join("cache/art")).unwrap();
-        fs::write(folder.path().join("cache/art/BGS_012.jpg"), "kept").unwrap();
+        fs::create_dir_all(folder.path().join("cache/cards")).unwrap();
+        fs::write(folder.path().join("cache/cards/BGS_012.png"), "kept").unwrap();
         assert_eq!(store.picture("BGS_012").unwrap(), b"kept");
     }
 

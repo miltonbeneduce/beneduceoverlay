@@ -4,7 +4,7 @@ use crate::{
     canvas::{Art, Painter, Picture},
     comps::{Click, Comps},
     heroes::Heroes,
-    pictures,
+    pictures::{self, Key},
 };
 use bo_core::{
     game::{MatchView, Stage},
@@ -110,16 +110,22 @@ fn a_click_opens_a_comp_and_goes_back() {
     assert_eq!(panel(&[]).click((50, 124)), choose);
 
     let mut asked = Vec::new();
-    let chosen = list.clone().choose(Some("demon_test"), |cards, size| {
-        asked.extend(cards.iter().map(|&card| (card.to_owned(), size)));
-        vec![None; cards.len()]
+    let chosen = list.clone().choose(Some("demon_test"), |cards| {
+        asked = cards;
+        vec![None; asked.len()]
     });
-    assert_eq!(asked, [("MINION".to_owned(), 108)]);
+    let card = || "MINION".to_owned();
+    assert_eq!(asked, [(card(), 204), (card(), 580)]);
     assert_eq!(chosen.click((50, 20)), Some(Click::Back));
     assert_eq!(chosen.click((50, 90)), None);
+    // The mouse on a card shows it large, even without a picture.
+    assert!(chosen.clone().hover(Some((50, 170))).enlarged().is_none());
+    let (large, down) = chosen.clone().hover(Some((50, 250))).enlarged().unwrap();
+    assert_eq!((down, large.draw(&painter).unwrap().width), (196, 580));
+    assert!(chosen.clone().hover(Some((400, 250))).enlarged().is_none());
     assert!(chosen.draw(&painter).unwrap().height > 200);
     // A comp this lobby does not have leaves the list open.
-    assert_eq!(list.clone().choose(Some("other"), |_, _| Vec::new()), list);
+    assert_eq!(list.clone().choose(Some("other"), |_| Vec::new()), list);
 }
 
 #[test]
@@ -136,9 +142,14 @@ fn statistics_do_not_leak() {
         let comps = Comps::new(Stage::Shop, &settings, &data, &LOBBY, scale, 900).unwrap();
         comps.draw(&painter).unwrap();
         comps
-            .choose(Some("demon_test"), |cards, size| {
-                let pixels = vec![200; (size * size * 4) as usize];
-                vec![Some(Arc::new(Art { size, pixels })); cards.len()]
+            .choose(Some("demon_test"), |cards| {
+                let art = |width: u32| Art {
+                    width,
+                    height: width,
+                    pixels: vec![200; (width * width * 4) as usize],
+                };
+                let load = |(_, width)| Some(Arc::new(art(width)));
+                cards.into_iter().map(load).collect()
             })
             .draw(&painter)
             .unwrap();
@@ -191,12 +202,16 @@ fn preview() {
         ] {
             let chosen = panel
                 .clone()
-                .choose(Some(comp), |cards, size| {
-                    let load = |card: &&str| Some(pictures::load(&store, card, size));
-                    cards.iter().map(load).collect()
+                .choose(Some(comp), |cards| {
+                    let load = |(card, width): Key| Some(pictures::load(&store, &card, width));
+                    cards.into_iter().map(load).collect()
                 })
-                .draw(&painter)
-                .unwrap();
+                .hover(Some(((60.0 * scale) as i32, (150.0 * scale) as i32)));
+            if comp == "demon_shop_buff" {
+                let large = chosen.enlarged().unwrap().0.draw(&painter).unwrap();
+                picture.add(&large, left + (240.0 * scale) as i32, height - large.height);
+            }
+            let chosen = chosen.draw(&painter).unwrap();
             let place = layout::comps(area, (chosen.width, chosen.height), scale);
             picture.add(&chosen, left, place.y + (120.0 * scale) as i32);
             left += chosen.width + 20;

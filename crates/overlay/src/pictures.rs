@@ -1,4 +1,4 @@
-//! Loads card artwork in the background and keeps only what is on screen.
+//! Loads pictures of cards in the background and keeps only what is on screen.
 
 use crate::canvas::Art;
 use anyhow::Result;
@@ -20,8 +20,11 @@ use windows::Win32::{
     System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
 };
 
-/// Card id and size in pixels.
-type Key = (String, u32);
+/// Height of a card divided by its width, without the empty border around it.
+pub const RATIO: f32 = 316.0 / 226.0;
+
+/// Card id and width in pixels.
+pub type Key = (String, u32);
 type Ready = Arc<Mutex<HashMap<Key, Arc<Art>>>>;
 
 pub struct Pictures {
@@ -50,12 +53,7 @@ impl Pictures {
     }
 
     /// The pictures of these cards, `None` while one is still loading. All others are freed.
-    pub fn get<'a>(
-        &mut self,
-        cards: impl Iterator<Item = &'a str>,
-        size: u32,
-    ) -> Vec<Option<Arc<Art>>> {
-        let wanted: Vec<Key> = cards.map(|card| (card.to_owned(), size)).collect();
+    pub fn get(&mut self, wanted: Vec<Key>) -> Vec<Option<Arc<Art>>> {
         let mut ready = self.ready.lock().unwrap_or_else(PoisonError::into_inner);
         if self.wanted != wanted {
             ready.retain(|key, _| wanted.contains(key));
@@ -111,9 +109,10 @@ fn work(
     Ok(())
 }
 
-/// Turns an image file into a square picture of `size` pixels.
-fn decode(factory: &IWICImagingFactory, file: &[u8], size: u32) -> Result<Art> {
-    let mut pixels = vec![0; (size * size * 4) as usize];
+/// Turns the picture of a card into one that is `width` pixels wide, without the empty border.
+fn decode(factory: &IWICImagingFactory, file: &[u8], width: u32) -> Result<Art> {
+    let height = (width as f32 * RATIO).round() as u32;
+    let mut pixels = vec![0; (width * height * 4) as usize];
     // SAFETY: `file` and `pixels` outlive every object that uses them.
     unsafe {
         let stream = factory.CreateStream()?;
@@ -121,42 +120,47 @@ fn decode(factory: &IWICImagingFactory, file: &[u8], size: u32) -> Result<Art> {
         let frame = factory
             .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?
             .GetFrame(0)?;
-        // Many pictures have white edges on the left and right, so show the middle part.
-        let (mut width, mut height) = (0, 0);
-        frame.GetSize(&mut width, &mut height)?;
-        let side = width.min(height) * 70 / 100;
-        let clipper = factory.CreateBitmapClipper()?;
-        clipper.Initialize(
-            &frame,
-            &WICRect {
-                X: ((width - side) / 2) as i32,
-                Y: ((height - side) / 3) as i32,
-                Width: side as i32,
-                Height: side as i32,
-            },
-        )?;
-        let scaler = factory.CreateBitmapScaler()?;
-        scaler.Initialize(&clipper, size, size, WICBitmapInterpolationModeFant)?;
+        let (mut full_width, mut full_height) = (0, 0);
+        frame.GetSize(&mut full_width, &mut full_height)?;
         let converter = factory.CreateFormatConverter()?;
         converter.Initialize(
-            &scaler,
+            &frame,
             &GUID_WICPixelFormat32bppPBGRA,
             WICBitmapDitherTypeNone,
             None,
             0.0,
             WICBitmapPaletteTypeCustom,
         )?;
-        converter.CopyPixels(std::ptr::null(), size * 4, &mut pixels)?;
+        // The card sits at the same place in every picture, which is 256 by 388 or a multiple.
+        let x = |units: u32| (full_width * units / 256) as i32;
+        let y = |units: u32| (full_height * units / 388) as i32;
+        let clipper = factory.CreateBitmapClipper()?;
+        clipper.Initialize(
+            &converter,
+            &WICRect {
+                X: x(11),
+                Y: y(32),
+                Width: x(226),
+                Height: y(316),
+            },
+        )?;
+        let scaler = factory.CreateBitmapScaler()?;
+        scaler.Initialize(&clipper, width, height, WICBitmapInterpolationModeFant)?;
+        scaler.CopyPixels(std::ptr::null(), width * 4, &mut pixels)?;
     }
-    Ok(Art { size, pixels })
+    Ok(Art {
+        width,
+        height,
+        pixels,
+    })
 }
 
 #[cfg(test)]
-pub fn load(store: &Store, card: &str, size: u32) -> Arc<Art> {
+pub fn load(store: &Store, card: &str, width: u32) -> Arc<Art> {
     // SAFETY: initialising COM twice on a thread is allowed.
     let factory: IWICImagingFactory = unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap()
     };
-    Arc::new(decode(&factory, &store.picture(card).unwrap(), size).unwrap())
+    Arc::new(decode(&factory, &store.picture(card).unwrap(), width).unwrap())
 }

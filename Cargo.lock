@@ -111,6 +111,9 @@ name = "bo-data"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bg-card-db",
+ "bg-sim-core",
+ "bg-state-engine",
  "bo-core",
  "serde",
  "serde_json",

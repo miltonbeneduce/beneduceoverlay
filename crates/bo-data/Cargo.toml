@@ -13,4 +13,7 @@ serde_json.workspace = true
 ureq = { version = "3", default-features = false, features = ["gzip", "native-tls"] }
 
 [dev-dependencies]
+bg-card-db.workspace = true
+bg-sim-core.workspace = true
+bg-state-engine.workspace = true
 tempfile.workspace = true

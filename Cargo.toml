@@ -22,6 +22,8 @@ license = "GPL-3.0-or-later"
 anyhow = "1"
 bg-log-watcher = { path = "crates/vendor/bg-log-watcher" }
 bg-state-engine = { path = "crates/vendor/bg-state-engine" }
+bg-card-db = { path = "crates/vendor/bg-card-db" }
+bg-sim-core = { path = "crates/vendor/bg-sim-core" }
 bo-core = { path = "crates/bo-core" }
 bo-data = { path = "crates/bo-data" }
 bo-mem = { path = "crates/bo-mem" }

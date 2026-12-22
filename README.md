@@ -7,7 +7,8 @@ Status: early development. Working today:
 - **Hero statistics** while picking: tier, average placement, pick rate and 1st to 8th place bars,
   with tier and average adjusted for the minion types in the lobby
 - **Comp list** in the shop: the comps this lobby allows, best average placement first. Click one to
-  see its cards with picture, tavern tier and text; click "All comps" to go back
+  see its cards as they look in the game, hold the mouse on a card to enlarge it, and click "All
+  comps" to go back
 - Turn counter and actions-per-minute counter
 
 Every panel can be switched off in the tray menu.

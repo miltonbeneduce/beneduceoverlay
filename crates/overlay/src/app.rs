@@ -3,7 +3,7 @@
 use crate::{
     Options,
     canvas::{Bitmap, Painter},
-    comps::{Click, Comps},
+    comps::{Click, Comps, Large},
     counters::Counters,
     heroes::{Heroes, names},
     lobby::Lobby,
@@ -72,6 +72,7 @@ struct App {
     counters: Slot<Counters>,
     heroes: Slot<Heroes>,
     comps: Slot<Comps>,
+    large: Slot<Large>,
     stats: Stats,
     lobby: Lobby,
     pictures: Pictures,
@@ -181,6 +182,7 @@ pub fn run(options: Options) -> Result<()> {
         counters: Slot::new(false)?,
         heroes: Slot::new(false)?,
         comps: Slot::new(true)?,
+        large: Slot::new(false)?,
         stats,
         lobby: Lobby::new(wake),
         pictures: Pictures::new(wake),
@@ -357,6 +359,7 @@ impl App {
             self.counters.panel.hide();
             self.heroes.panel.hide();
             self.comps.panel.hide();
+            self.large.panel.hide();
             return Ok(());
         };
         let latest = self.shared.get();
@@ -397,15 +400,26 @@ impl App {
         let room = layout::comps_room(game.area, scale);
         let comps = Comps::new(stage, &self.settings, &data, &lobby, scale, room).map(|comps| {
             comps
-                .choose(chosen, |cards, size| {
-                    self.pictures.get(cards.iter().copied(), size)
-                })
+                .choose(chosen, |cards| self.pictures.get(cards))
                 .hover(self.mouse)
         });
+        let large = comps.as_ref().and_then(Comps::enlarged);
+        let hidden = comps.is_none();
         self.comps.update(
             comps,
             |content| content.draw(painter),
             |size| layout::comps(game.area, size, scale),
+        )?;
+        if hidden {
+            // Windows does not report that the mouse left a panel that disappeared.
+            self.mouse = None;
+        }
+        let list = layout::comps(game.area, self.comps.size, scale);
+        let down = large.as_ref().map_or(0, |(_, down)| *down);
+        self.large.update(
+            large.map(|(card, _)| card),
+            |content| content.draw(painter),
+            |size| layout::beside(game.area, list, down, size, scale),
         )
     }
 

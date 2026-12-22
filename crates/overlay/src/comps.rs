@@ -3,6 +3,7 @@
 use crate::{
     canvas::{Art, BORDER, Bitmap, Color, MUTED, Painter, TEXT, Text},
     heroes::short,
+    pictures::{Key, RATIO},
 };
 use anyhow::Result;
 use bo_core::{game::Stage, layout::Rect, settings::Settings, tribe::Tribe};
@@ -22,12 +23,14 @@ const TOP: f32 = 32.0;
 const NOTE: f32 = 18.0;
 const ROW: f32 = 29.0;
 const FOOTER: f32 = 26.0;
-const PICTURE: f32 = 54.0;
+const CARD: f32 = 102.0;
+const CARD_GAP: f32 = 5.0;
+/// Width of the card shown while the mouse is on a small one.
+const LARGE: f32 = 290.0;
 const SECTION: f32 = 22.0;
 /// Where the cards of a chosen comp start.
 const CARDS: f32 = 76.0;
 
-const CARD_TEXT: Color = [0.80, 0.81, 0.82, 1.0];
 const HOVER: Color = [1.0, 1.0, 1.0, 0.09];
 
 /// Something that can be clicked.
@@ -35,6 +38,7 @@ const HOVER: Color = [1.0, 1.0, 1.0, 0.09];
 enum Target {
     Row(usize),
     Back,
+    Card(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,7 +50,7 @@ pub enum Click {
 #[derive(Debug, Clone, PartialEq)]
 enum View {
     List(Vec<Comp>),
-    /// The pictures belong to the core cards, followed by the others.
+    /// The pictures are first all small ones, then all large ones, core cards first.
     Chosen(Comp, Vec<Option<Arc<Art>>>),
 }
 
@@ -90,27 +94,61 @@ impl Comps {
         })
     }
 
-    /// Shows only the comp named `chosen`, if this lobby has it. `pictures` gets the card ids and
-    /// the size in pixels.
+    /// Shows only the comp named `chosen`, if this lobby has it.
     pub fn choose(
         mut self,
         chosen: Option<&str>,
-        pictures: impl FnOnce(&[&str], u32) -> Vec<Option<Arc<Art>>>,
+        pictures: impl FnOnce(Vec<Key>) -> Vec<Option<Arc<Art>>>,
     ) -> Self {
-        let size = (PICTURE * self.scale).round() as u32;
         if let View::List(list) = &mut self.view
             && let Some(index) = list
                 .iter()
                 .position(|comp| Some(comp.archetype.as_str()) == chosen)
         {
             let comp = list.swap_remove(index);
-            let ids: Vec<&str> = cards(&comp).map(|card| card.id.as_str()).collect();
-            let pictures = pictures(&ids, size);
+            let widths = [CARD, LARGE].map(|width| (width * self.scale).round() as u32);
+            let keys = widths
+                .iter()
+                .flat_map(|width| cards(&comp).map(|card| (card.id.clone(), *width)));
+            let pictures = pictures(keys.collect());
             self.view = View::Chosen(comp, pictures);
         } else {
-            pictures(&[], size);
+            pictures(Vec::new());
         }
         self
+    }
+
+    /// The card under the mouse, and how far down it is in pixels.
+    pub fn enlarged(&self) -> Option<(Large, i32)> {
+        let (Some(Target::Card(index)), View::Chosen(comp, pictures)) = (self.hover, &self.view)
+        else {
+            return None;
+        };
+        let count = cards(comp).count();
+        let large = Large {
+            card: cards(comp).nth(index)?.clone(),
+            picture: pictures.get(count + index).cloned().flatten(),
+            scale: self.scale,
+        };
+        Some((large, self.px(self.place(comp, index)?.1) as i32))
+    }
+
+    /// Left and top of a card, two in a row. `None` if it does not fit on the screen any more.
+    fn place(&self, comp: &Comp, index: usize) -> Option<(f32, f32)> {
+        let (core, row) = (comp.core.len(), CARD * RATIO + CARD_GAP);
+        let (section, index) = if index < core {
+            (CARDS + SECTION, index)
+        } else {
+            let above = if core > 0 {
+                SECTION + row * core.div_ceil(2) as f32
+            } else {
+                0.0
+            };
+            (CARDS + above + SECTION, index - core)
+        };
+        let left = MARGIN + (index % 2) as f32 * (WIDTH - 2.0 * MARGIN - CARD);
+        let top = section + row * (index / 2) as f32;
+        (self.px(top + row + FOOTER) <= self.room as f32).then_some((left, top))
     }
 
     /// Highlights what is under the mouse. The position is in pixels inside the panel.
@@ -133,14 +171,21 @@ impl Comps {
         TOP + if self.lobby_known { 0.0 } else { NOTE }
     }
 
-    fn target(&self, (_, y): (i32, i32)) -> Option<Target> {
-        let y = y as f32 / self.scale;
+    fn target(&self, (x, y): (i32, i32)) -> Option<Target> {
+        let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
         match &self.view {
             View::List(list) => {
                 let row = (y - self.list_top()) / ROW;
                 (row >= 0.0 && row < list.len() as f32).then_some(Target::Row(row as usize))
             }
-            View::Chosen(..) => (0.0..TOP).contains(&y).then_some(Target::Back),
+            View::Chosen(..) if (0.0..TOP).contains(&y) => Some(Target::Back),
+            View::Chosen(comp, _) => (0..cards(comp).count())
+                .find(|&index| {
+                    self.place(comp, index).is_some_and(|(left, top)| {
+                        (left..left + CARD).contains(&x) && (top..top + CARD * RATIO).contains(&y)
+                    })
+                })
+                .map(Target::Card),
         }
     }
 
@@ -232,32 +277,14 @@ impl Comps {
     ) -> Result<Bitmap> {
         let px = |units: f32| self.px(units);
         let (left, right) = (px(MARGIN), px(WIDTH - MARGIN));
-        let column = px(MARGIN + PICTURE + 8.0);
-
-        // Text length decides how high each card is. Cards that do not fit are left out, least
-        // important first.
-        let mut rows = Vec::new();
-        let mut y = CARDS;
-        for (index, card) in cards(comp).enumerate() {
-            let section = match index {
-                0 if !comp.core.is_empty() => Some("Core cards"),
-                _ if index == comp.core.len() => Some("Often added"),
-                _ => None,
-            };
-            let top = y + if section.is_some() { SECTION } else { 0.0 };
-            let text = self.text(card.text.as_str(), 11.0, 400, CARD_TEXT);
-            let name = self.text(card.name.as_str(), 12.5, 600, TEXT);
-            let name_height = painter.height(&name, right - column)?;
-            let text_height = painter.height(&text, right - column)?;
-            let height = PICTURE.max((name_height + text_height) / self.scale + 1.0);
-            if px(top + height + FOOTER) > self.room as f32 && !rows.is_empty() {
-                break;
-            }
-            rows.push((section, top, name, name_height, text, height, card.tier));
-            y = top + height + 9.0;
-        }
-
-        let height = y + FOOTER - 5.0;
+        let placed: Vec<_> = cards(comp)
+            .enumerate()
+            .map_while(|(index, card)| Some((index, card, self.place(comp, index)?)))
+            .collect();
+        let bottom = placed
+            .last()
+            .map_or(CARDS, |(.., (_, top))| top + CARD * RATIO);
+        let height = bottom + FOOTER;
         self.paint(painter, height, |painter| {
             if self.hover == Some(Target::Back) {
                 let area = [px(4.0), px(4.0), px(WIDTH - 4.0), px(TOP - 2.0)];
@@ -277,38 +304,28 @@ impl Comps {
             let numbers = painter.fit(self.text(numbers, 11.0, 400, MUTED), right - left)?;
             painter.text(&numbers, left, px(TOP + 21.0), px(TOP + 37.0))?;
 
-            for (index, (section, top, name, name_height, text, height, tier)) in
-                rows.iter().enumerate()
-            {
+            for &(index, card, (x, top)) in &placed {
+                let section = match index {
+                    _ if index == comp.core.len() => Some("Often added"),
+                    0 => Some("Core cards"),
+                    _ => None,
+                };
                 if let Some(section) = section {
-                    let label = self.text(*section, 11.0, 700, self.accent());
-                    painter.text(&label, left, px(top - SECTION), px(top - 4.0))?;
+                    let label = self.text(section, 11.0, 700, self.accent());
+                    painter.text(&label, left, px(top - SECTION), px(top - 3.0))?;
                 }
-                let (x, y, size) = (left.round(), px(*top).round(), px(PICTURE).round());
-                match pictures.get(index) {
-                    Some(Some(art)) => painter.picture(art, x, y)?,
-                    _ => painter.fill(x, y, x + size, y + size, BORDER)?,
+                let (x, y) = (px(x).round(), px(top).round());
+                if let Some(Some(art)) = pictures.get(index) {
+                    painter.picture(art, x, y)?;
+                } else {
+                    // Until the picture is there, and when it cannot be downloaded.
+                    let (right, bottom) = (x + px(CARD), y + px(CARD * RATIO));
+                    painter.round([x, y, right, bottom], px(6.0), BORDER)?;
+                    let inset = px(8.0);
+                    let area = [x + inset, y + inset, right - inset, bottom - inset];
+                    let name = self.text(card.name.as_str(), 12.0, 600, TEXT);
+                    painter.paragraph(&name, area)?;
                 }
-                if let Some(tier) = tier {
-                    // Tavern tier on the corner of the picture.
-                    let badge = [x, y + size - px(17.0), x + px(28.0), y + size];
-                    painter.fill(
-                        badge[0],
-                        badge[1],
-                        badge[2],
-                        badge[3],
-                        [0.05, 0.05, 0.06, 0.85],
-                    )?;
-                    let tier = self.text(format!("★ {tier}"), 11.0, 700, self.accent());
-                    painter.centered(&tier, x + px(14.0), badge[1], badge[3])?;
-                }
-                painter.paragraph(
-                    name,
-                    [column, px(*top), right, px(*top) + name_height + 1.0],
-                )?;
-                let text_top = px(*top) + name_height;
-                let bottom = px(top + height) + px(4.0);
-                painter.paragraph(text, [column, text_top, right, bottom])?;
             }
             let credit = self.text("Statistics: Firestone", 10.0, 400, MUTED);
             painter.text(&credit, left, px(height - 21.0), px(height - 4.0))
@@ -318,4 +335,52 @@ impl Comps {
 
 fn cards(comp: &Comp) -> impl Iterator<Item = &CompCard> {
     comp.core.iter().chain(&comp.addons)
+}
+
+/// The large card beside the panel.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Large {
+    card: CompCard,
+    picture: Option<Arc<Art>>,
+    scale: f32,
+}
+
+impl Large {
+    pub fn draw(&self, painter: &Painter) -> Result<Bitmap> {
+        if let Some(art) = &self.picture {
+            let bitmap = Bitmap::new(art.width as i32, art.height as i32)?;
+            painter.paint(&bitmap, |painter| painter.picture(art, 0.0, 0.0))?;
+            return Ok(bitmap);
+        }
+        // Without a picture, show what the card says.
+        let px = |units: f32| units * self.scale;
+        let text = |text: String, size: f32, weight: i32| Text {
+            text,
+            size: px(size),
+            weight,
+            color: TEXT,
+        };
+        let tier = self
+            .card
+            .tier
+            .map_or_else(String::new, |tier| format!("  ★ {tier}"));
+        let name = text(format!("{}{tier}", self.card.name), 15.0, 700);
+        let body = text(self.card.text.clone(), 13.0, 400);
+        let (margin, right) = (px(12.0), px(LARGE - 12.0));
+        let name_bottom = margin + painter.height(&name, right - margin)?;
+        let bottom = name_bottom + painter.height(&body, right - margin)? + 1.0;
+        let bitmap = Bitmap::new(px(LARGE).ceil() as i32, (bottom + margin).ceil() as i32)?;
+        painter.paint(&bitmap, |painter| {
+            let area = Rect {
+                x: 0,
+                y: 0,
+                width: bitmap.width,
+                height: bitmap.height,
+            };
+            painter.panel(area, px(8.0))?;
+            painter.paragraph(&name, [margin, margin, right, name_bottom + 1.0])?;
+            painter.paragraph(&body, [margin, name_bottom, right, bottom + 1.0])
+        })?;
+        Ok(bitmap)
+    }
 }

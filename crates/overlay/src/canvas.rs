@@ -50,10 +50,11 @@ pub struct Text {
     pub color: Color,
 }
 
-/// A square picture, ready to draw. Pixels are premultiplied BGRA.
+/// A picture, ready to draw. Pixels are premultiplied BGRA.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Art {
-    pub size: u32,
+    pub width: u32,
+    pub height: u32,
     pub pixels: Vec<u8>,
 }
 
@@ -189,11 +190,11 @@ impl Painter {
         Ok(())
     }
 
-    /// Draws a square picture with its top left corner at `left`, `top`.
+    /// Draws a picture with its top left corner at `left`, `top`.
     pub fn picture(&self, art: &Art, left: f32, top: f32) -> Result<()> {
         let size = D2D_SIZE_U {
-            width: art.size,
-            height: art.size,
+            width: art.width,
+            height: art.height,
         };
         let properties = D2D1_BITMAP_PROPERTIES {
             pixelFormat: D2D1_PIXEL_FORMAT {
@@ -203,19 +204,19 @@ impl Painter {
             dpiX: 96.0,
             dpiY: 96.0,
         };
-        anyhow::ensure!(art.pixels.len() == (art.size * art.size * 4) as usize);
+        anyhow::ensure!(art.pixels.len() == (art.width * art.height * 4) as usize);
         let rect = D2D_RECT_F {
             left,
             top,
-            right: left + art.size as f32,
-            bottom: top + art.size as f32,
+            right: left + art.width as f32,
+            bottom: top + art.height as f32,
         };
         // SAFETY: the pixels match the given size, and this runs between BeginDraw and EndDraw.
         unsafe {
             let bitmap = self.target.CreateBitmap(
                 size,
                 Some(art.pixels.as_ptr().cast()),
-                art.size * 4,
+                art.width * 4,
                 &properties,
             )?;
             self.target.DrawBitmap(
