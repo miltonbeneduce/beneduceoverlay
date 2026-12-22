@@ -1,0 +1,134 @@
+//! User settings, stored as TOML in `%APPDATA%\BeneduceOverlay\settings.toml`.
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Accent colour as `#RRGGBB`.
+    pub accent: String,
+    /// Size of every panel relative to the game window. 1.0 is normal.
+    pub scale: f32,
+    pub hide_in_background: bool,
+    pub close_with_game: bool,
+    pub panels: Panels,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Panels {
+    pub turn: bool,
+    pub apm: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            accent: "#E0A83C".into(),
+            scale: 1.0,
+            hide_in_background: true,
+            close_with_game: true,
+            panels: Panels::default(),
+        }
+    }
+}
+
+impl Default for Panels {
+    fn default() -> Self {
+        Self {
+            turn: true,
+            apm: true,
+        }
+    }
+}
+
+pub fn default_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA")
+        .map(|root| PathBuf::from(root).join("BeneduceOverlay/settings.toml"))
+}
+
+impl Settings {
+    /// A missing file gives the defaults; a broken one is an error so it is never overwritten.
+    pub fn load(path: &Path) -> Result<Self> {
+        match fs::read_to_string(path) {
+            Ok(text) => {
+                let mut settings: Self = toml::from_str(&text)
+                    .with_context(|| format!("{} is not valid", path.display()))?;
+                settings.scale = if settings.scale.is_finite() {
+                    settings.scale.clamp(0.5, 2.5)
+                } else {
+                    1.0
+                };
+                Ok(settings)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error).with_context(|| format!("cannot read {}", path.display())),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let temporary = path.with_extension("toml.new");
+        fs::write(&temporary, toml::to_string_pretty(self)?)?;
+        fs::rename(&temporary, path)?;
+        Ok(())
+    }
+
+    /// Accent colour as red, green and blue from 0 to 1.
+    pub fn accent_rgb(&self) -> [f32; 3] {
+        parse_rgb(&self.accent).unwrap_or([0.878, 0.659, 0.235])
+    }
+}
+
+fn parse_rgb(text: &str) -> Option<[f32; 3]> {
+    let hex = text.trim().strip_prefix('#')?;
+    if hex.len() != 6 || !hex.is_ascii() {
+        return None;
+    }
+    let value = u32::from_str_radix(hex, 16).ok()?;
+    Some([16, 8, 0].map(|shift| ((value >> shift) & 0xFF) as f32 / 255.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_and_fills_missing_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested/settings.toml");
+        assert_eq!(Settings::load(&path).unwrap(), Settings::default());
+        let mut settings = Settings::default();
+        settings.panels.apm = false;
+        settings.save(&path).unwrap();
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap(), settings);
+        fs::write(&path, "scale = 99.0\n[panels]\nturn = false\n").unwrap();
+        let partial = Settings::load(&path).unwrap();
+        assert_eq!(partial.scale, 2.5);
+        assert!(!partial.panels.turn && partial.panels.apm);
+    }
+
+    #[test]
+    fn broken_file_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        fs::write(&path, "scale = [").unwrap();
+        assert!(Settings::load(&path).is_err());
+    }
+
+    #[test]
+    fn accent_falls_back_when_invalid() {
+        assert_eq!(parse_rgb("#FF0080"), Some([1.0, 0.0, 128.0 / 255.0]));
+        for bad in ["", "red", "#12345", "#ÅÅÅ", "#GGGGGG"] {
+            assert_eq!(parse_rgb(bad), None, "{bad}");
+        }
+    }
+}

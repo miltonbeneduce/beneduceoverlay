@@ -1,0 +1,158 @@
+use std::{
+    env, fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+const POWER_KEYS: [&str; 3] = ["FilePrinting=true", "LogLevel=1", "Verbose=true"];
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum LoggingUpdate {
+    AlreadyConfigured,
+    Written { backup: Option<PathBuf> },
+}
+
+pub fn default_log_config() -> Option<PathBuf> {
+    env::var_os("LOCALAPPDATA")
+        .map(|path| PathBuf::from(path).join("Blizzard/Hearthstone/log.config"))
+}
+
+pub fn discover_logs() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        use winreg::{
+            RegKey,
+            enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY},
+        };
+        let root = RegKey::predef(HKEY_LOCAL_MACHINE);
+        for view in [KEY_WOW64_32KEY, KEY_WOW64_64KEY] {
+            if let Ok(key) = root.open_subkey_with_flags(
+                "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Hearthstone",
+                KEY_READ | view,
+            ) && let Ok(install) = key.get_value::<std::ffi::OsString, _>("InstallLocation")
+            {
+                let logs = PathBuf::from(install).join("Logs");
+                if logs.is_dir() {
+                    return Some(logs);
+                }
+            }
+        }
+    }
+    env::var_os("ProgramFiles(x86)")
+        .map(|path| PathBuf::from(path).join("Hearthstone/Logs"))
+        .filter(|path| path.is_dir())
+}
+
+pub fn configure_logging(path: &Path) -> io::Result<LoggingUpdate> {
+    let previous = match fs::read_to_string(path) {
+        Ok(previous) => Some(previous),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let original = previous.as_deref().unwrap_or("");
+    let updated = configure_power_section(original);
+    if updated == original {
+        return Ok(LoggingUpdate::AlreadyConfigured);
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let backup = if previous.is_some() {
+        let mut backup = tempfile::Builder::new()
+            .prefix("log.config.")
+            .suffix(".bak")
+            .tempfile_in(parent)?;
+        backup.write_all(original.as_bytes())?;
+        backup.as_file().sync_all()?;
+        Some(backup.keep()?.1)
+    } else {
+        None
+    };
+    let mut output = tempfile::NamedTempFile::new_in(parent)?;
+    output.write_all(updated.as_bytes())?;
+    output.as_file().sync_all()?;
+    output.persist(path)?;
+    Ok(LoggingUpdate::Written { backup })
+}
+
+fn configure_power_section(original: &str) -> String {
+    let newline = if original.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut output = String::with_capacity(original.len() + 80);
+    let mut power_section = false;
+    let mut found_power = false;
+    let mut seen = [false; POWER_KEYS.len()];
+    let add_missing = |output: &mut String, seen: &[bool; POWER_KEYS.len()]| {
+        for (assignment, seen) in POWER_KEYS.iter().zip(seen) {
+            if !seen {
+                output.push_str(assignment);
+                output.push_str(newline);
+            }
+        }
+    };
+    for line in original.lines() {
+        let trimmed = line.trim().trim_start_matches('\u{feff}');
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if power_section {
+                add_missing(&mut output, &seen);
+            }
+            power_section = trimmed.eq_ignore_ascii_case("[Power]");
+            found_power |= power_section;
+            seen.fill(false);
+        }
+        if power_section
+            && let Some((key, _)) = trimmed.split_once('=')
+            && let Some(index) = POWER_KEYS.iter().position(|assignment| {
+                assignment
+                    .split_once('=')
+                    .is_some_and(|(expected, _)| key.trim().eq_ignore_ascii_case(expected))
+            })
+        {
+            output.push_str(POWER_KEYS[index]);
+            seen[index] = true;
+        } else {
+            output.push_str(line);
+        }
+        output.push_str(newline);
+    }
+    if !found_power {
+        output.push_str("[Power]");
+        output.push_str(newline);
+    }
+    if power_section || !found_power {
+        add_missing(&mut output, &seen);
+    }
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_unrelated_config_and_creates_backup_only_on_change() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("log.config");
+        let original = "[Decks]\r\nVerbose=false\r\n[Power]\r\nLogLevel=0\r\n[Power]\r\nFilePrinting=false\r\n";
+        fs::write(&path, original).unwrap();
+        let LoggingUpdate::Written {
+            backup: Some(backup),
+        } = configure_logging(&path).unwrap()
+        else {
+            panic!("the previous config should be backed up");
+        };
+        assert_eq!(fs::read_to_string(backup).unwrap(), original);
+        let updated = fs::read_to_string(&path).unwrap();
+        assert!(updated.starts_with("[Decks]\r\nVerbose=false\r\n"));
+        assert_eq!(updated.matches("FilePrinting=true").count(), 2);
+        assert_eq!(
+            configure_logging(&path).unwrap(),
+            LoggingUpdate::AlreadyConfigured
+        );
+    }
+}

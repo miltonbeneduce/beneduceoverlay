@@ -1,0 +1,51 @@
+D 10:00:00.0000000 GameState.DebugPrintPower() - CREATE_GAME
+D 10:00:00.0000000 GameState.DebugPrintPower() - GameEntity EntityID=1
+D 10:00:00.0000000 GameState.DebugPrintPower() - tag=BACON_COMBAT_DAMAGE_CAP value=5
+D 10:00:00.0000000 GameState.DebugPrintPower() - tag=BACON_COMBAT_DAMAGE_CAP_ENABLED value=1
+D 10:00:00.0000000 GameState.DebugPrintPower() - Player EntityID=2 PlayerID=1
+D 10:00:00.0000000 GameState.DebugPrintPower() - tag=HERO_ENTITY value=10
+D 10:00:00.0000000 GameState.DebugPrintPower() - Player EntityID=3 PlayerID=9
+D 10:00:00.0000000 GameState.DebugPrintPower() - tag=HERO_ENTITY value=11
+D 10:00:00.0000000 GameState.DebugPrintGame() - GameType=GT_BATTLEGROUNDS
+D 10:00:00.0000000 GameState.DebugPrintGame() - PlayerID=1, PlayerName=Local Fixture Player
+D 10:00:00.0000000 GameState.DebugPrintPower() - FULL_ENTITY - Creating ID=10 CardID=DEMO_FRIENDLY_HERO
+D 10:00:00.0000000 GameState.DebugPrintPower() - tag=CARDTYPE value=HERO
+D 10:00:00.0000000 GameState.DebugPrintPower() - tag=CONTROLLER value=1
+D 10:00:00.0000000 GameState.DebugPrintPower() - tag=ZONE value=PLAY
+D 10:00:00.0000000 GameState.DebugPrintPower() - tag=PLAYER_TECH_LEVEL value=3
+D 10:00:00.0000000 GameState.DebugPrintPower() - tag=HEALTH value=30
+D 10:00:00.0000000 GameState.DebugPrintPower() - tag=ARMOR value=4
+D 10:00:04.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=TURN value=2
+D 10:00:04.0000000 GameState.DebugPrintPower() - FULL_ENTITY - Creating ID=11 CardID=DEMO_OPPONENT_HERO
+D 10:00:04.0000000 GameState.DebugPrintPower() - tag=CARDTYPE value=HERO
+D 10:00:04.0000000 GameState.DebugPrintPower() - tag=CONTROLLER value=9
+D 10:00:04.0000000 GameState.DebugPrintPower() - tag=ZONE value=PLAY
+D 10:00:04.0000000 GameState.DebugPrintPower() - tag=PLAYER_TECH_LEVEL value=2
+D 10:00:04.0000000 GameState.DebugPrintPower() - tag=HEALTH value=30
+D 10:00:04.0000000 GameState.DebugPrintPower() - tag=ARMOR value=6
+D 10:00:04.0000000 GameState.DebugPrintPower() - tag=BACON_COMBAT_PHASE_HERO value=1
+D 10:00:04.0000000 GameState.DebugPrintPower() - FULL_ENTITY - Creating ID=30 CardID=DEMO_FRIENDLY_MINION
+D 10:00:04.0000000 GameState.DebugPrintPower() - tag=CARDTYPE value=MINION
+D 10:00:04.0000000 GameState.DebugPrintPower() - tag=CONTROLLER value=1
+D 10:00:04.0000000 GameState.DebugPrintPower() - tag=ZONE value=PLAY
+D 10:00:04.0000000 GameState.DebugPrintPower() - tag=ZONE_POSITION value=1
+D 10:00:04.0000000 GameState.DebugPrintPower() - tag=ATK value=7
+D 10:00:04.0000000 GameState.DebugPrintPower() - tag=HEALTH value=4
+D 10:00:04.0000000 GameState.DebugPrintPower() - tag=TECH_LEVEL value=4
+D 10:00:04.0000000 GameState.DebugPrintPower() - FULL_ENTITY - Creating ID=31 CardID=DEMO_OPPONENT_MINION
+D 10:00:04.0000000 GameState.DebugPrintPower() - tag=CARDTYPE value=MINION
+D 10:00:04.0000000 GameState.DebugPrintPower() - tag=CONTROLLER value=9
+D 10:00:04.0000000 GameState.DebugPrintPower() - tag=ZONE value=PLAY
+D 10:00:04.0000000 GameState.DebugPrintPower() - tag=ZONE_POSITION value=1
+D 10:00:04.0000000 GameState.DebugPrintPower() - tag=ATK value=2
+D 10:00:04.0000000 GameState.DebugPrintPower() - tag=HEALTH value=3
+D 10:00:04.0000000 GameState.DebugPrintPower() - tag=TECH_LEVEL value=2
+D 10:00:05.0000000 GameState.DebugPrintPower() - BLOCK_START BlockType=ATTACK Entity=30 EffectCardId= Target=31 SubOption=-1
+D 10:00:05.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=30 tag=DAMAGE value=2
+D 10:00:05.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=31 tag=ZONE value=GRAVEYARD
+D 10:00:05.0000000 GameState.DebugPrintPower() - BLOCK_END
+D 10:00:06.0000000 GameState.DebugPrintPower() - BLOCK_START BlockType=ATTACK Entity=10 EffectCardId= Target=0 SubOption=-1
+D 10:00:06.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=PROPOSED_DEFENDER value=11
+D 10:00:06.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=11 tag=ARMOR value=1
+D 10:00:06.0000000 GameState.DebugPrintPower() - BLOCK_END
+D 10:00:07.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=STATE value=COMPLETE

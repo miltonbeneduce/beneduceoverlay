@@ -1,0 +1,4 @@
+/target
+# Raw Hearthstone logs contain account IDs.
+Power.log
+Power_old.log
