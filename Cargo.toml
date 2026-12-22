@@ -4,13 +4,14 @@ members = [
     "crates/bo-data",
     "crates/bo-mem",
     "crates/bo-store",
+    "crates/companion",
     "crates/overlay",
     "crates/vendor/bg-card-db",
     "crates/vendor/bg-log-watcher",
     "crates/vendor/bg-sim-core",
     "crates/vendor/bg-state-engine",
 ]
-default-members = ["crates/bo-core", "crates/bo-data", "crates/bo-mem", "crates/bo-store", "crates/overlay"]
+default-members = ["crates/bo-core", "crates/bo-data", "crates/bo-mem", "crates/bo-store", "crates/companion", "crates/overlay"]
 resolver = "3"
 
 [workspace.package]
@@ -18,6 +19,7 @@ edition = "2024"
 rust-version = "1.95"
 version = "0.1.0"
 license = "GPL-3.0-or-later"
+repository = "https://github.com/miltonbeneduce/beneduceoverlay"
 
 [workspace.dependencies]
 anyhow = "1"

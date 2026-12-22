@@ -16,6 +16,8 @@ pub struct Settings {
     pub scale: f32,
     pub hide_in_background: bool,
     pub close_with_game: bool,
+    /// Asks GitHub once a day whether there is a new version.
+    pub check_updates: bool,
     /// Statistics come from the best N percent of players. 100 is everyone.
     pub bracket: u8,
     /// Whether the lobby's minion types may be read from the game's memory.
@@ -83,6 +85,7 @@ impl Default for Settings {
             scale: 1.0,
             hide_in_background: true,
             close_with_game: true,
+            check_updates: true,
             bracket: 100,
             read_memory: None,
             read_rating: None,

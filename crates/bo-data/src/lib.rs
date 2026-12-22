@@ -5,6 +5,7 @@ pub mod comps;
 pub mod heroes;
 pub mod odds;
 pub mod ranks;
+pub mod release;
 pub mod store;
 
 use serde::{Deserialize, Serialize};

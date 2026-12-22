@@ -29,12 +29,17 @@ use bo_core::{
     settings::{self, Panels, Settings},
     tribe::Tribe,
 };
-use bo_data::{cards::Cards, store::Data};
+use bo_data::{
+    cards::Cards,
+    release,
+    store::{Data, Store},
+};
 use std::{
     cell::RefCell,
-    path::PathBuf,
+    ffi::OsStr,
+    path::{Path, PathBuf},
     sync::{Arc, OnceLock},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use windows::{
     Win32::{
@@ -80,6 +85,13 @@ struct App {
     settings: Settings,
     /// `None` keeps settings in memory only, so a broken file is never overwritten.
     settings_path: Option<PathBuf>,
+    /// When the file was last written, as far as this program knows, and when it last looked.
+    settings_time: (Option<SystemTime>, Instant),
+    /// False while the file cannot be read, so it is not overwritten.
+    settings_valid: bool,
+    /// A newer version, once GitHub named one, and whether the user was told.
+    newer: Arc<OnceLock<String>>,
+    told_newer: bool,
     replaying: bool,
     shared: Shared,
     painter: Painter,
@@ -217,6 +229,10 @@ pub fn run(options: Options) -> Result<()> {
     let app = App {
         hwnd,
         tray: Tray::new(hwnd, settings.accent_rgb())?,
+        settings_time: (modified(settings_path.as_deref()), Instant::now()),
+        settings_valid: true,
+        newer: Arc::default(),
+        told_newer: false,
         settings,
         settings_path,
         replaying,
@@ -269,6 +285,9 @@ pub fn run(options: Options) -> Result<()> {
         });
     } else {
         check_logging(&app.tray);
+        if app.settings.check_updates {
+            look_for_update(app.newer.clone(), wake);
+        }
         source::follow_scene(shared.clone(), wake);
         source::follow_live(shared, wake);
     }
@@ -395,7 +414,46 @@ fn check_logging(tray: &Tray) {
 }
 
 impl App {
+    /// Takes over settings that were changed in the companion window.
+    fn follow_settings(&mut self) {
+        let Some(path) = &self.settings_path else {
+            return;
+        };
+        let written = modified(Some(path));
+        if written == self.settings_time.0 {
+            return;
+        }
+        self.settings_time.0 = written;
+        match Settings::load(path) {
+            Ok(settings) => {
+                if settings.bracket != self.settings.bracket {
+                    self.stats.load(settings.bracket);
+                }
+                self.settings = settings;
+                self.settings_valid = true;
+            }
+            Err(error) => {
+                self.settings_valid = false;
+                self.tray.notify(&format!(
+                    "Changes are not saved until the settings file is repaired. {error:#}"
+                ));
+            }
+        }
+    }
+
     fn tick(&mut self) {
+        if self.settings_time.1.elapsed() >= Duration::from_secs(1) {
+            self.settings_time.1 = Instant::now();
+            self.follow_settings();
+        }
+        if !self.told_newer
+            && let Some(version) = self.newer.get()
+        {
+            self.told_newer = true;
+            self.tray.notify(&format!(
+                "Version {version} is available. You can download it from the tray menu."
+            ));
+        }
         let game = self.find_game();
         let interval = if self.game_seen.is_some() {
             ACTIVE_MS
@@ -499,6 +557,16 @@ impl App {
             self.stats.load(self.settings.bracket);
         }
 
+        // Drawing takes a moment, so first remove what belongs to the other phase.
+        if stage != Stage::Shop {
+            self.luck.panel.hide();
+            self.comps.panel.hide();
+            self.minion_stats.panel.hide();
+            self.buffs.panel.hide();
+        }
+        if stage != Stage::Combat {
+            self.odds.panel.hide();
+        }
         let painter = &self.painter;
         self.session.update(
             Session::new(
@@ -909,6 +977,7 @@ impl App {
         Menu {
             settings: self.settings.clone(),
             status: self.status(&view),
+            newer: self.newer.get().cloned(),
             lobby_status,
             manual,
             choices,
@@ -926,6 +995,8 @@ impl App {
     }
 
     fn command(&mut self, command: Command) {
+        // Otherwise saving would undo what was just changed in the companion window.
+        self.follow_settings();
         match command {
             Command::Panel(index) => *Panels::SWITCHES[index].1(&mut self.settings.panels) ^= true,
             Command::Bracket(bracket) => {
@@ -938,34 +1009,84 @@ impl App {
             Command::ReadRating(allowed) => self.settings.read_rating = Some(allowed),
             Command::ToggleBackground => self.settings.hide_in_background ^= true,
             Command::OpenSettings => {}
+            Command::Companion => {
+                if let Err(error) = open_companion() {
+                    self.tray
+                        .notify(&format!("The window cannot be opened: {error:#}"));
+                }
+                return;
+            }
+            Command::Download => {
+                open(concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest"));
+                return;
+            }
             Command::Quit => {
                 // SAFETY: ends this thread's message loop.
                 unsafe { PostQuitMessage(0) };
                 return;
             }
         }
-        if let Some(path) = &self.settings_path
+        if let Some(path) = self.settings_path.as_ref().filter(|_| self.settings_valid)
             && let Err(error) = self.settings.save(path)
         {
             self.tray.notify(&format!("Cannot save settings: {error}"));
         }
+        if self.settings_valid {
+            self.settings_time.0 = modified(self.settings_path.as_deref());
+        }
         if command == Command::OpenSettings
             && let Some(folder) = settings::default_path().as_deref().and_then(|p| p.parent())
         {
-            // SAFETY: opens a folder in Explorer; all strings are valid.
-            unsafe {
-                ShellExecuteW(
-                    None,
-                    w!("open"),
-                    &HSTRING::from(folder),
-                    None,
-                    None,
-                    SW_SHOWNORMAL,
-                );
-            }
+            open(folder);
         }
         self.tick();
     }
+}
+
+fn modified(file: Option<&Path>) -> Option<SystemTime> {
+    file?.metadata().ok()?.modified().ok()
+}
+
+/// Opens a folder in Explorer or a page in the browser.
+fn open(target: impl AsRef<OsStr>) {
+    // SAFETY: all strings are valid and null-terminated.
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(target.as_ref()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+/// The history window is a program of its own beside this one.
+fn open_companion() -> Result<()> {
+    let program = std::env::current_exe()?.with_file_name("beneduce-companion.exe");
+    std::process::Command::new(&program)
+        .spawn()
+        .with_context(|| format!("cannot start {}", program.display()))?;
+    Ok(())
+}
+
+/// Asks in the background and only writes down that there is a newer version.
+fn look_for_update(newer: Arc<OnceLock<String>>, wake: impl Fn() + Send + 'static) {
+    std::thread::spawn(move || {
+        let Some(folder) = Store::default_folder() else {
+            return;
+        };
+        let (repository, version) = (env!("CARGO_PKG_REPOSITORY"), env!("CARGO_PKG_VERSION"));
+        match release::newer(&folder, repository, version) {
+            Ok(Some(version)) => {
+                let _ = newer.set(version);
+                wake();
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!("looking for a new version failed: {error:#}"),
+        }
+    });
 }
 
 /// Local date and time as `2026-12-22 23:27:00`.

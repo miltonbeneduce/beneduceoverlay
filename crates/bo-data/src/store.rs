@@ -21,6 +21,8 @@ use std::{
 const CARDS_URL: &str = "https://api.hearthstonejson.com/v1/latest/enUS/cards.json";
 const STATS_URL: &str = "https://static.zerotoheroes.com/api/bgs";
 const PICTURES_URL: &str = "https://art.hearthstonejson.com/v1/bgs/latest/enUS/512x";
+/// Where the card is in every picture: left, top, width and height, if the picture is 256 by 388.
+pub const PICTURE_AREA: [u32; 4] = [11, 32, 226, 316];
 const MAX_PICTURE_BYTES: u64 = 4 * 1024 * 1024;
 /// Firestone marks its files as valid for 8 hours.
 const REFRESH: Duration = Duration::from_secs(8 * 60 * 60);

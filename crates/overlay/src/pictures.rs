@@ -2,7 +2,7 @@
 
 use crate::canvas::Art;
 use anyhow::Result;
-use bo_data::store::Store;
+use bo_data::store::{PICTURE_AREA, Store};
 use std::{
     collections::HashMap,
     sync::{
@@ -21,7 +21,7 @@ use windows::Win32::{
 };
 
 /// Height of a card divided by its width, without the empty border around it.
-pub const RATIO: f32 = 316.0 / 226.0;
+pub const RATIO: f32 = PICTURE_AREA[3] as f32 / PICTURE_AREA[2] as f32;
 
 /// Card id and width in pixels.
 pub type Key = (String, u32);
@@ -142,17 +142,17 @@ fn decode(factory: &IWICImagingFactory, file: &[u8], width: u32) -> Result<Art> 
             0.0,
             WICBitmapPaletteTypeCustom,
         )?;
-        // The card sits at the same place in every picture, which is 256 by 388 or a multiple.
+        let [left, top, wide, high] = PICTURE_AREA;
         let x = |units: u32| (full_width * units / 256) as i32;
         let y = |units: u32| (full_height * units / 388) as i32;
         let clipper = factory.CreateBitmapClipper()?;
         clipper.Initialize(
             &converter,
             &WICRect {
-                X: x(11),
-                Y: y(32),
-                Width: x(226),
-                Height: y(316),
+                X: x(left),
+                Y: y(top),
+                Width: x(wide),
+                Height: y(high),
             },
         )?;
         let scaler = factory.CreateBitmapScaler()?;

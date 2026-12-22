@@ -38,6 +38,9 @@ pub enum Command {
     ReadMemory(bool),
     ReadRating(bool),
     ToggleBackground,
+    /// History, game review and all settings in a window.
+    Companion,
+    Download,
     OpenSettings,
     Quit,
 }
@@ -46,6 +49,8 @@ pub enum Command {
 pub struct Menu {
     pub settings: Settings,
     pub status: &'static str,
+    /// A version that can be downloaded.
+    pub newer: Option<String>,
     pub lobby_status: String,
     /// Lobby types picked by hand.
     pub manual: Vec<Tribe>,
@@ -124,6 +129,17 @@ impl Builder {
 
     fn fill(&mut self, root: HMENU, menu: &Menu) -> Result<()> {
         note(root, menu.status)?;
+        line(root)?;
+        if let Some(version) = &menu.newer {
+            let label = format!("Download version {version}");
+            self.item(root, &label, false, Command::Download)?;
+        }
+        self.item(
+            root,
+            "History, game review and settings…",
+            false,
+            Command::Companion,
+        )?;
         line(root)?;
         let mut panels = menu.settings.panels.clone();
         for (index, (name, switch)) in Panels::SWITCHES.iter().enumerate() {
