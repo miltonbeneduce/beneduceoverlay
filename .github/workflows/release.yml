@@ -1,0 +1,34 @@
+# Builds the zip and publishes it when a version tag is pushed. To release a new version, raise
+# `version` in Cargo.toml, commit, and push a tag such as v0.2.0.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: powershell
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_NAME -ne "v$version") { throw "the tag does not match version $version" }
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+          .\scripts\release.ps1
+      - name: Publish
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = (Get-Item target\dist\BeneduceOverlay-*.zip).FullName
+          $notes = 'Download the zip below, extract it and start `beneduce-overlay.exe`.'
+          gh release create $env:GITHUB_REF_NAME $zip --verify-tag --title "BeneduceOverlay $env:GITHUB_REF_NAME" --notes $notes
+          if ($LASTEXITCODE -ne 0) { throw 'publishing failed' }
