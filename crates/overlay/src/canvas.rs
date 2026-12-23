@@ -9,11 +9,12 @@ use windows::{
             Direct2D::{
                 Common::{
                     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
-                    D2D1_PIXEL_FORMAT,
+                    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_PIXEL_FORMAT,
                 },
                 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-                D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT,
+                D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_RENDER_TARGET_PROPERTIES,
+                D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT,
                 D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1DCRenderTarget,
                 ID2D1Factory, ID2D1SolidColorBrush,
             },
@@ -33,6 +34,7 @@ use windows::{
     },
     core::w,
 };
+use windows_numerics::Vector2;
 
 pub type Color = [f32; 4];
 
@@ -61,7 +63,7 @@ pub struct Art {
 pub struct Painter {
     target: ID2D1DCRenderTarget,
     write: IDWriteFactory,
-    _factory: ID2D1Factory,
+    factory: ID2D1Factory,
 }
 
 /// A bitmap that both GDI and Direct2D can use. Pixels are premultiplied BGRA.
@@ -71,7 +73,6 @@ pub struct Bitmap {
     previous: HGDIOBJ,
     pub width: i32,
     pub height: i32,
-    #[cfg(test)]
     bits: *mut u8,
 }
 
@@ -100,13 +101,11 @@ impl Bitmap {
                 previous,
                 width,
                 height,
-                #[cfg(test)]
                 bits: bits.cast(),
             })
         }
     }
 
-    #[cfg(test)]
     pub fn pixels(&self) -> &[u8] {
         // SAFETY: the DIB section holds width * height 4-byte pixels and lives as long as `self`.
         unsafe {
@@ -147,7 +146,7 @@ impl Painter {
             Ok(Self {
                 target,
                 write: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
-                _factory: factory,
+                factory,
             })
         }
     }
@@ -337,6 +336,46 @@ impl Painter {
         Ok(())
     }
 
+    /// Draws a closed line through `corners`, which are rounded. Every side is at least twice
+    /// `radius` long.
+    pub fn outline(
+        &self,
+        corners: &[(f32, f32)],
+        radius: f32,
+        width: f32,
+        value: Color,
+    ) -> Result<()> {
+        // A point `radius` before a corner, on the way from another one.
+        let towards = |from: (f32, f32), to: (f32, f32)| {
+            let (dx, dy) = (from.0 - to.0, from.1 - to.1);
+            let share = radius / dx.hypot(dy).max(radius);
+            point((to.0 + dx * share, to.1 + dy * share))
+        };
+        let count = corners.len();
+        // SAFETY: called between BeginDraw and EndDraw; the sink is closed before the path is used.
+        unsafe {
+            let path = self.factory.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            for (index, &corner) in corners.iter().enumerate() {
+                let before = towards(corners[(index + count - 1) % count], corner);
+                if index == 0 {
+                    sink.BeginFigure(before, D2D1_FIGURE_BEGIN_HOLLOW);
+                } else {
+                    sink.AddLine(before);
+                }
+                sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
+                    point1: point(corner),
+                    point2: towards(corners[(index + 1) % count], corner),
+                });
+            }
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+            self.target
+                .DrawGeometry(&path, &self.brush(value)?, width, None);
+        }
+        Ok(())
+    }
+
     /// Shortens text until it is at most `width` pixels wide.
     pub fn fit(&self, mut text: Text, width: f32) -> Result<Text> {
         if self.measure(&text)? <= width {
@@ -391,6 +430,10 @@ impl Painter {
         }
         Ok(())
     }
+}
+
+fn point((x, y): (f32, f32)) -> Vector2 {
+    Vector2 { x, y }
 }
 
 fn color([r, g, b, a]: Color) -> D2D1_COLOR_F {

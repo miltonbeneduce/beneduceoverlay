@@ -5,7 +5,7 @@ use crate::{
     chart::{self, Point},
     theme::{self, MUTED, TEXT, muted, sign, strong},
 };
-use bo_data::{cards::base_hero, comps::display_name};
+use bo_data::{cards::base_hero, comps::display_name, odds::Luck};
 use bo_store::Game;
 use eframe::egui::{self, Color32, RichText, Ui};
 
@@ -139,30 +139,34 @@ fn tiles(ui: &mut Ui, games: &[Game]) {
         format!("{:.0}%", hits as f32 / count * 100.0)
     };
     let average = games.iter().map(|game| f32::from(game.place)).sum::<f32>() / count;
-    let luck: f32 = games.iter().filter_map(|game| game.luck).sum();
+    let luck = Luck::total(games.iter().filter_map(|game| game.luck));
     let changes: Vec<i32> = games.iter().filter_map(Game::rating_change).collect();
     let mut tiles = vec![
         ("Matches", games.len().to_string(), TEXT),
         ("Average place", format!("{average:.2}"), TEXT),
         ("Top four", share(|place| place <= 4), TEXT),
         ("First places", share(|place| place == 1), TEXT),
-        (
-            "Luck in fights",
-            format!("{:+.1} wins", luck + 0.0),
-            sign(luck),
-        ),
     ];
+    if let Some(luck) = &luck {
+        tiles.push(("Luck in fights", luck.name().into(), theme::luck(luck)));
+    }
     if !changes.is_empty() {
         let sum: i32 = changes.iter().sum();
         tiles.push(("Rating change", format!("{sum:+}"), sign(sum as f32)));
     }
     ui.columns(tiles.len(), |columns| {
         for (ui, (name, value, color)) in columns.iter_mut().zip(tiles) {
-            theme::card().show(ui, |ui| {
+            let tile = theme::card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(muted(name));
                 ui.label(strong(value, 22.0).color(color));
+                // Every tile gets this line, so all have the same height.
+                let detail = luck.filter(|_| name == "Luck in fights");
+                ui.label(muted(detail.map_or(" ".into(), |luck| luck.detail())));
             });
+            if name == "Luck in fights" {
+                tile.response.on_hover_text(theme::LUCK);
+            }
         }
     });
 }

@@ -10,7 +10,7 @@ use bo_core::{
 };
 use bo_data::{
     comps::classify,
-    odds::{self, Odds},
+    odds::{self, Luck, Odds},
     store::Data,
 };
 use std::{
@@ -96,10 +96,9 @@ pub fn summary(game: &Finished, data: &Data, odds: impl Fn(u32) -> Option<Odds>)
         .iter()
         .filter_map(|round| Some((odds(round.round)?, round.damage?)))
         .collect();
-    let luck = odds::luck(fights.iter().map(|(odds, damage)| (odds, *damage)));
     Extra {
         comp: classify(&data.comps, &data.cards, board).map(str::to_owned),
-        luck: (!fights.is_empty()).then_some(luck),
+        luck: Luck::of(fights.iter().map(|(odds, damage)| (odds, *damage))),
         ..Extra::default()
     }
 }

@@ -1,10 +1,10 @@
 //! The settings file, shared with the overlay.
 
-use crate::theme::{self, muted, strong};
+use crate::theme::{self, LINE, TEXT, muted, strong};
 use anyhow::Result;
-use bo_core::settings::{Panels, Settings, default_path};
+use bo_core::settings::{ACCENTS, Panels, Settings, default_path, parse_rgb};
 use bo_data::Bracket;
-use eframe::egui::{self, Slider, Ui};
+use eframe::egui::{self, CornerRadius, Sense, Slider, Stroke, StrokeKind, Ui, vec2};
 use std::{
     fs,
     path::PathBuf,
@@ -133,8 +133,15 @@ impl File {
                 let [r, g, b] = color;
                 self.now.accent = format!("#{r:02X}{g:02X}{b:02X}");
             }
-            if ui.button("Tavern gold").clicked() {
-                self.now.accent = Settings::default().accent;
+            ui.label(muted("any colour, or one of these:"));
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (name, hex) in ACCENTS {
+                let color = theme::color(parse_rgb(hex).unwrap_or_default());
+                let chosen = self.now.accent.eq_ignore_ascii_case(hex);
+                if swatch(ui, color, chosen).on_hover_text(name).clicked() {
+                    self.now.accent = hex.into();
+                }
             }
         });
     }
@@ -179,6 +186,18 @@ impl File {
             "Change this in the overlay's tray menu, which also explains the risk.",
         ));
     }
+}
+
+/// A square of one colour that can be clicked.
+fn swatch(ui: &mut Ui, color: egui::Color32, chosen: bool) -> egui::Response {
+    let (area, response) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    let painter = ui.painter();
+    painter.rect_filled(area.shrink(4.0), CornerRadius::same(5), color);
+    if chosen || response.hovered() {
+        let stroke = Stroke::new(2.0, if chosen { TEXT } else { LINE });
+        painter.rect_stroke(area, CornerRadius::same(7), stroke, StrokeKind::Inside);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 #[cfg(test)]

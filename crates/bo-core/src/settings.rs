@@ -41,8 +41,14 @@ pub struct Panels {
     pub opponent_labels: bool,
     /// Last seen board while the mouse is on an opponent.
     pub opponents: bool,
+    /// Ratings of everyone in the lobby, at the start of a match.
+    pub ratings: bool,
     /// Matches of this session, on the Battlegrounds screen.
     pub session: bool,
+    /// Numbers about the match that just ended.
+    pub recap: bool,
+    /// Saves a picture of the last board after every match.
+    pub picture: bool,
     /// Buttons that open every minion and spell of a tier.
     pub browser: bool,
     /// Ctrl+F opens a card search during a match.
@@ -54,11 +60,29 @@ pub struct Panels {
     pub deity: bool,
 }
 
+/// Accent colours to choose from. All are light enough for dark text on top of them.
+pub const ACCENTS: [(&str, &str); 14] = [
+    ("Tavern gold", "#E0A83C"),
+    ("Sunflower", "#F2D24B"),
+    ("Orange", "#F08A3C"),
+    ("Coral", "#F2705E"),
+    ("Ruby", "#E8506A"),
+    ("Pink", "#F083B8"),
+    ("Orchid", "#C678E8"),
+    ("Violet", "#9B85F5"),
+    ("Blue", "#5C9DF5"),
+    ("Ice", "#74CBF2"),
+    ("Teal", "#3FC8B4"),
+    ("Emerald", "#4FC97A"),
+    ("Lime", "#A8D64C"),
+    ("Silver", "#C3CBD6"),
+];
+
 /// Name of a switch and where it is stored.
 pub type Switch = (&'static str, fn(&mut Panels) -> &mut bool);
 
 impl Panels {
-    pub const SWITCHES: [Switch; 14] = [
+    pub const SWITCHES: [Switch; 17] = [
         ("Hero statistics", |panels| &mut panels.heroes),
         ("Comp statistics", |panels| &mut panels.comps),
         ("Fight odds", |panels| &mut panels.odds),
@@ -67,12 +91,15 @@ impl Panels {
             &mut panels.opponent_labels
         }),
         ("Opponents' last board", |panels| &mut panels.opponents),
+        ("Lobby ratings", |panels| &mut panels.ratings),
         ("Minion browser", |panels| &mut panels.browser),
         ("Card search (Ctrl+F)", |panels| &mut panels.search),
         ("Large minion stats", |panels| &mut panels.minion_stats),
         ("Buff counters", |panels| &mut panels.buffs),
         ("Deity and timewarps", |panels| &mut panels.deity),
         ("Session recap", |panels| &mut panels.session),
+        ("End-of-game stats", |panels| &mut panels.recap),
+        ("Save final board to Pictures", |panels| &mut panels.picture),
         ("Turn counter", |panels| &mut panels.turn),
         ("Actions per minute", |panels| &mut panels.apm),
     ];
@@ -81,7 +108,7 @@ impl Panels {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            accent: "#E0A83C".into(),
+            accent: ACCENTS[0].1.into(),
             scale: 1.0,
             hide_in_background: true,
             close_with_game: true,
@@ -105,7 +132,10 @@ impl Default for Panels {
             luck: true,
             opponent_labels: true,
             opponents: true,
+            ratings: true,
             session: true,
+            recap: true,
+            picture: true,
             browser: true,
             search: true,
             minion_stats: true,
@@ -155,7 +185,8 @@ impl Settings {
     }
 }
 
-fn parse_rgb(text: &str) -> Option<[f32; 3]> {
+/// `#RRGGBB` as red, green and blue from 0 to 1.
+pub fn parse_rgb(text: &str) -> Option<[f32; 3]> {
     let hex = text.trim().strip_prefix('#')?;
     if hex.len() != 6 || !hex.is_ascii() {
         return None;
@@ -203,6 +234,18 @@ mod tests {
         let path = dir.path().join("settings.toml");
         fs::write(&path, "scale = [").unwrap();
         assert!(Settings::load(&path).is_err());
+    }
+
+    #[test]
+    fn every_accent_can_carry_dark_text() {
+        for (name, hex) in ACCENTS {
+            let linear = parse_rgb(hex).unwrap().map(|part| part.powf(2.2));
+            let light = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+            // Contrast with the panels' background.
+            assert!((light + 0.05) / 0.058 > 4.5, "{name}");
+            let same = ACCENTS.iter().filter(|other| other.1 == hex).count();
+            assert_eq!(same, 1, "{name}");
+        }
     }
 
     #[test]

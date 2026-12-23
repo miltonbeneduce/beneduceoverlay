@@ -6,9 +6,13 @@ use crate::{
     theme::{
         self, BACKGROUND, DOWN, EVEN, LINE, MUTED, TEXT, UP, muted, sign, strong, strong_font,
     },
+    trial::Trial,
 };
-use bo_core::game::SeenMinion;
-use bo_data::{comps::display_name, odds::Odds};
+use bo_core::{game::SeenMinion, table::Deity, totals::Totals, tribe::Tribe};
+use bo_data::{
+    comps::display_name,
+    odds::{Odds, percent},
+};
 use bo_store::{Game, Round};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Image, Layout, Rect, RichText, Sense, Stroke, Ui,
@@ -20,20 +24,15 @@ pub struct Review {
     /// The open match and its fights.
     open: Option<(i64, Vec<Round>)>,
     turn: usize,
+    /// The fight that is shown, to try another order in it. `None` inside if it was not kept.
+    trial: Option<(u32, Option<Trial>)>,
 }
 
-/// Wins above what the odds promised in this fight.
-fn luck(round: &Round) -> Option<f32> {
+/// How likely the result of this fight was.
+fn chance(round: &Round) -> Option<String> {
     let (odds, damage) = (round.odds.as_ref()?, round.damage?);
-    if !odds.unsure.is_empty() {
-        return None;
-    }
-    let points = match damage.signum() {
-        1 => 1.0,
-        0 => 0.5,
-        _ => 0.0,
-    };
-    Some(points - odds.expected())
+    let sure = odds.unsure.is_empty();
+    sure.then(|| format!("a {} chance", percent(odds.chance_of(damage))))
 }
 
 fn result(damage: Option<i16>) -> (String, Color32) {
@@ -100,10 +99,18 @@ impl Review {
             .frame(egui::Frame::new())
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    header(ui, game, shared, accent);
+                    header(ui, game, shared, pictures, accent);
                     ui.add_space(6.0);
                     match rounds.get(self.turn) {
-                        Some(round) => fight(ui, round, shared, pictures, accent),
+                        Some(round) => {
+                            if self.trial.as_ref().is_none_or(|old| old.0 != round.round) {
+                                let kept = shared.fight(*id, round.round);
+                                let trial = kept.and_then(Trial::new);
+                                self.trial = Some((round.round, trial));
+                            }
+                            let trial = self.trial.as_mut().and_then(|(_, trial)| trial.as_mut());
+                            fight(ui, round, trial, shared, pictures, accent);
+                        }
                         None => {
                             ui.label("No fights were recorded for this match.");
                         }
@@ -117,6 +124,7 @@ impl Review {
         let rounds = shared.rounds(game.id);
         self.turn = rounds.len().saturating_sub(1);
         self.open = Some((game.id, rounds));
+        self.trial = None;
     }
 }
 
@@ -218,7 +226,7 @@ fn segments(ui: &Ui, area: Rect, odds: &Odds) {
     }
 }
 
-fn header(ui: &mut Ui, game: &Game, shared: &Shared, accent: Color32) {
+fn header(ui: &mut Ui, game: &Game, shared: &Shared, pictures: &mut Pictures, accent: Color32) {
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -232,51 +240,172 @@ fn header(ui: &mut Ui, game: &Game, shared: &Shared, accent: Color32) {
         if let Some(rating) = game.rating_after.or(game.rating) {
             facts.push(format!("{rating} MMR"));
         }
-        if let Some(luck) = game.luck {
-            facts.push(format!("luck {:+.1} wins", luck + 0.0));
-        }
         let tribes: Vec<_> = game.tribes.iter().map(|tribe| tribe.name()).collect();
         if !tribes.is_empty() {
             facts.push(tribes.join(", "));
         }
         ui.label(muted(facts.join("  ·  ")));
+        ui.horizontal(|ui| {
+            if let Some(luck) = &game.luck {
+                ui.label(muted("Luck"));
+                ui.label(strong(luck.name(), 14.0).color(theme::luck(luck)))
+                    .on_hover_text(theme::LUCK);
+                ui.label(muted(luck.detail()));
+                ui.add_space(16.0);
+            }
+            if let Some(size) = &game.deity {
+                deity(ui, size, shared, pictures, accent);
+            } else if game.tribes.contains(&Tribe::Aberration) {
+                ui.label(muted("Deity: its size was not recorded"));
+            }
+        });
+        if let Some(numbers) = &game.totals {
+            totals(ui, numbers, shared);
+        }
     });
 }
 
-fn fight(ui: &mut Ui, round: &Round, shared: &Shared, pictures: &mut Pictures, accent: Color32) {
+/// The numbers of the whole match, side by side.
+fn totals(ui: &mut Ui, totals: &Totals, shared: &Shared) {
+    let name = |card: &str| {
+        let card = shared.data.cards.normal(card);
+        card.map(|card| card.name.clone())
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().interact_size.y = 18.0;
+        ui.spacing_mut().item_spacing.y = 3.0;
+        for (name, value) in totals.lines(name) {
+            // One piece, so a line never ends between them.
+            let mut text = egui::text::LayoutJob::default();
+            let part = |font, color| egui::TextFormat::simple(font, color);
+            let small = part(egui::FontId::proportional(12.0), MUTED);
+            text.append(&format!("{name}  "), 0.0, small);
+            text.append(&value, 0.0, part(strong_font(13.0), TEXT));
+            ui.add(egui::Label::new(text).extend());
+            ui.add_space(8.0);
+        }
+    });
+}
+
+/// The deity as it was at the end of the match. The mouse on it shows its card.
+fn deity(ui: &mut Ui, deity: &Deity, shared: &Shared, pictures: &mut Pictures, accent: Color32) {
+    let card = shared.data.cards.by_dbf(deity.dbf);
+    ui.label(muted("Deity"));
+    let size = strong(format!("{}/{}", deity.attack, deity.health), 14.0);
+    let size = ui.label(size.color(accent));
+    if let Some(card) = card {
+        let name = ui.label(muted(card.name.as_str()));
+        (size | name).on_hover_ui(|ui| {
+            ui.label(strong(card.name.as_str(), 14.0));
+            if let Some(texture) = pictures.get(&card.id, LARGE) {
+                let size = vec2(210.0, 210.0 * RATIO);
+                ui.add(Image::new(&texture).fit_to_exact_size(size));
+            } else {
+                ui.label(card.text.as_str());
+            }
+        });
+    }
+}
+
+fn fight(
+    ui: &mut Ui,
+    round: &Round,
+    mut trial: Option<&mut Trial>,
+    shared: &Shared,
+    pictures: &mut Pictures,
+    accent: Color32,
+) {
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.label(strong(format!("Turn {}", round.round), 16.0));
             let (text, color) = result(round.damage);
             ui.label(RichText::new(text).color(color));
-            if let Some(luck) = luck(round) {
-                ui.label(muted(format!("luck {luck:+.2}")));
+            if let Some(chance) = chance(round) {
+                ui.label(muted(chance));
             }
         });
-        match &round.odds {
-            Some(odds) => chances(ui, odds),
-            None => {
+        let changed = trial.as_ref().filter(|trial| trial.changed());
+        match (changed, &round.odds) {
+            (Some(trial), _) => compare(ui, trial, shared),
+            (None, Some(odds)) => chances(ui, odds),
+            (None, None) => {
                 ui.label(muted("The odds of this fight were not recorded."));
             }
         }
         ui.add_space(8.0);
         let opponent = round.opponent.as_deref().map(|hero| shared.hero(hero));
-        let opponent = opponent.unwrap_or_else(|| "Opponent".into());
-        for (name, tier, minions) in [
-            (opponent, round.opponent_tier, &round.opposing),
-            ("You".to_owned(), round.tier, &round.board),
-        ] {
-            ui.horizontal(|ui| {
-                ui.label(strong(name, 14.0));
-                if let Some(tier) = tier {
-                    ui.label(muted(format!("Tavern tier {tier}")));
-                }
-            });
-            board(ui, minions, shared, pictures, accent);
-            ui.add_space(8.0);
+        let tier = |ui: &mut Ui, tier: Option<u8>| {
+            if let Some(tier) = tier {
+                ui.label(muted(format!("Tavern tier {tier}")));
+            }
+        };
+        ui.horizontal(|ui| {
+            ui.label(strong(opponent.unwrap_or_else(|| "Opponent".into()), 14.0));
+            tier(ui, round.opponent_tier);
+        });
+        board(ui, &round.opposing, false, shared, pictures, accent);
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(strong("You", 14.0));
+            tier(ui, round.tier);
+            ui.with_layout(
+                Layout::right_to_left(Align::Center),
+                |ui| match &mut trial {
+                    Some(trial) if trial.changed() => {
+                        if ui.button("Back to your order").clicked() {
+                            trial.reset();
+                        }
+                    }
+                    Some(_) => {
+                        ui.label(muted("What if? Drag your minions into another order."));
+                    }
+                    None if round.board.len() > 1 => {
+                        ui.label(muted("This fight is too old to try another order."));
+                    }
+                    None => {}
+                },
+            );
+        });
+        let Some(trial) = trial else {
+            board(ui, &round.board, false, shared, pictures, accent);
+            return;
+        };
+        if let Some((from, to)) = board(ui, &trial.board(), true, shared, pictures, accent) {
+            trial.shift(from, to);
         }
     });
+}
+
+/// Below this, two results only differ by chance.
+const NOISE: f32 = 0.015;
+
+/// The odds with the new order beside those of the order that was played.
+fn compare(ui: &mut Ui, trial: &Trial, shared: &Shared) {
+    let [played, new] = trial.odds(&shared.data, ui.ctx());
+    ui.horizontal(|ui| {
+        ui.label(strong("With this order", 14.0));
+        if let (Some(Ok(played)), Some(Ok(new))) = (&played, &new) {
+            let change = new.win - played.win;
+            let before = percent(played.win);
+            if change.abs() < NOISE {
+                ui.label(format!("about the same as yours ({before} to win)"));
+            } else {
+                let points = format!("{:+.0}%", change * 100.0);
+                ui.label(strong(points, 14.0).color(sign(change)));
+                ui.label(format!("to win, compared with your {before}"));
+            }
+        }
+    });
+    match &new {
+        Some(Ok(odds)) => chances(ui, odds),
+        Some(Err(error)) => {
+            ui.label(muted(format!("This fight cannot be simulated: {error}")));
+        }
+        None => {
+            ui.label(muted("Playing it out…"));
+        }
+    }
 }
 
 fn chances(ui: &mut Ui, odds: &Odds) {
@@ -316,69 +445,130 @@ fn chances(ui: &mut Ui, odds: &Odds) {
     }
 }
 
-/// Minions side by side. The mouse on one shows its card large.
+/// Minions side by side. The mouse on one shows its card large. If they are `movable`, this returns
+/// the old and new place of one that was dragged.
 fn board(
     ui: &mut Ui,
     minions: &[SeenMinion],
+    movable: bool,
     shared: &Shared,
     pictures: &mut Pictures,
     accent: Color32,
-) {
+) -> Option<(usize, usize)> {
     if minions.is_empty() {
         ui.label(muted("No minions"));
-        return;
+        return None;
     }
     // Room for seven.
     let gap = 6.0;
     let width = ((ui.available_width() - 6.0 * gap) / 7.0).clamp(50.0, 110.0);
-    let card = vec2(width, width * RATIO);
+    let size = vec2(width, width * RATIO + 24.0);
+    let mut moved = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
-        for minion in minions {
-            let known = shared.data.cards.normal(&minion.card);
-            let id = known.map_or(minion.card.as_str(), |card| card.id.as_str());
-            let name = known.map_or("Unknown card", |card| card.name.as_str());
-            let size = card + vec2(0.0, 24.0);
-            let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-            let picture = Rect::from_min_size(rect.min, card);
-            if let Some(texture) = pictures.get(id, SMALL) {
-                Image::new(&texture).paint_at(ui, picture);
+        let left = ui.cursor().left();
+        for (index, minion) in minions.iter().enumerate() {
+            let sense = if movable {
+                Sense::drag()
             } else {
-                let radius = CornerRadius::same(6);
-                ui.painter().rect_filled(picture, radius, LINE);
-                fitted(ui, picture.shrink(4.0), Align::Center, muted(name));
-            }
-            // Golden minions have no picture of their own.
-            let stats = Rect::from_min_max(pos2(rect.left(), picture.bottom() + 3.0), rect.max);
-            let radius = CornerRadius::same(5);
-            ui.painter().rect_filled(stats, radius, BACKGROUND);
-            if minion.golden {
-                let stroke = Stroke::new(1.5, accent);
-                let inside = egui::StrokeKind::Inside;
-                ui.painter().rect_stroke(stats, radius, stroke, inside);
-            }
-            let text = format!("{}/{}", minion.attack, minion.health);
-            let font = strong_font(
-                (width / 7.0)
-                    .min(100.0 / text.len() as f32)
-                    .clamp(9.0, 14.0),
-            );
-            let center = Align2::CENTER_CENTER;
-            ui.painter().text(stats.center(), center, text, font, TEXT);
-            response.on_hover_ui(|ui| {
-                let golden = if minion.golden { "Golden " } else { "" };
-                ui.label(strong(format!("{golden}{name}"), 14.0));
-                ui.label(format!(
-                    "{} attack, {} health",
-                    minion.attack, minion.health
-                ));
-                if let Some(texture) = pictures.get(id, LARGE) {
-                    let size = vec2(210.0, 210.0 * RATIO);
-                    ui.add(Image::new(&texture).fit_to_exact_size(size));
+                Sense::hover()
+            };
+            let (rect, response) = ui.allocate_exact_size(size, sense);
+            let pointer = response.interact_pointer_pos();
+            if let Some(pointer) = pointer.filter(|_| response.dragged() || response.drag_stopped())
+            {
+                // The gap between two minions that is closest to the mouse.
+                let gaps = ((pointer.x - left) / (width + gap)).round();
+                let target = (gaps.max(0.0) as usize).min(minions.len());
+                let place = if target > index { target - 1 } else { target };
+                if response.drag_stopped() {
+                    moved = (place != index).then_some((index, place));
                 }
-            });
+                if place != index {
+                    let x = left + target as f32 * (width + gap) - gap / 2.0;
+                    let stroke = Stroke::new(3.0, accent);
+                    ui.painter().vline(x, rect.y_range(), stroke);
+                }
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                let layer = egui::LayerId::new(egui::Order::Tooltip, response.id);
+                let lifted = Rect::from_center_size(pointer, size);
+                ui.scope_builder(egui::UiBuilder::new().layer_id(layer), |ui| {
+                    tile(ui, lifted, minion, shared, pictures, accent);
+                });
+                ui.painter()
+                    .rect_filled(rect, CornerRadius::same(6), theme::CARD);
+                continue;
+            }
+            tile(ui, rect, minion, shared, pictures, accent);
+            let response = if movable {
+                response.on_hover_cursor(egui::CursorIcon::Grab)
+            } else {
+                response
+            };
+            response.on_hover_ui(|ui| enlarged(ui, minion, shared, pictures));
         }
     });
+    moved
+}
+
+/// Id of the normal version of a card and its name.
+fn known<'a>(minion: &'a SeenMinion, shared: &'a Shared) -> (&'a str, &'a str) {
+    let card = shared.data.cards.normal(&minion.card);
+    card.map_or((minion.card.as_str(), "Unknown card"), |card| {
+        (card.id.as_str(), card.name.as_str())
+    })
+}
+
+/// A card with the numbers it fought with.
+fn tile(
+    ui: &mut Ui,
+    area: Rect,
+    minion: &SeenMinion,
+    shared: &Shared,
+    pictures: &mut Pictures,
+    accent: Color32,
+) {
+    let (id, name) = known(minion, shared);
+    let width = area.width();
+    let picture = Rect::from_min_size(area.min, vec2(width, width * RATIO));
+    if let Some(texture) = pictures.get(id, SMALL) {
+        Image::new(&texture).paint_at(ui, picture);
+    } else {
+        let radius = CornerRadius::same(6);
+        ui.painter().rect_filled(picture, radius, LINE);
+        fitted(ui, picture.shrink(4.0), Align::Center, muted(name));
+    }
+    // Golden minions have no picture of their own.
+    let stats = Rect::from_min_max(pos2(area.left(), picture.bottom() + 3.0), area.max);
+    let radius = CornerRadius::same(5);
+    ui.painter().rect_filled(stats, radius, BACKGROUND);
+    if minion.golden {
+        let stroke = Stroke::new(1.5, accent);
+        let inside = egui::StrokeKind::Inside;
+        ui.painter().rect_stroke(stats, radius, stroke, inside);
+    }
+    let text = format!("{}/{}", minion.attack, minion.health);
+    let font = strong_font(
+        (width / 7.0)
+            .min(100.0 / text.len() as f32)
+            .clamp(9.0, 14.0),
+    );
+    let center = Align2::CENTER_CENTER;
+    ui.painter().text(stats.center(), center, text, font, TEXT);
+}
+
+fn enlarged(ui: &mut Ui, minion: &SeenMinion, shared: &Shared, pictures: &mut Pictures) {
+    let (id, name) = known(minion, shared);
+    let golden = if minion.golden { "Golden " } else { "" };
+    ui.label(strong(format!("{golden}{name}"), 14.0));
+    ui.label(format!(
+        "{} attack, {} health",
+        minion.attack, minion.health
+    ));
+    if let Some(texture) = pictures.get(id, LARGE) {
+        let size = vec2(210.0, 210.0 * RATIO);
+        ui.add(Image::new(&texture).fit_to_exact_size(size));
+    }
 }
 
 #[cfg(test)]
@@ -386,7 +576,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn luck_needs_odds_and_a_result() {
+    fn a_chance_needs_odds_and_a_result() {
         let mut round = Round {
             round: 3,
             damage: Some(5),
@@ -397,16 +587,16 @@ mod tests {
             opposing: Vec::new(),
             odds: None,
         };
-        assert_eq!(luck(&round), None);
+        assert_eq!(chance(&round), None);
         round.odds = Some(Odds {
             win: 0.5,
             tie: 0.25,
             loss: 0.25,
             ..Default::default()
         });
-        assert_eq!(luck(&round), Some(0.375));
+        assert_eq!(chance(&round).as_deref(), Some("a 50% chance"));
         round.odds.as_mut().unwrap().unsure.push("Card".into());
-        assert_eq!(luck(&round), None);
+        assert_eq!(chance(&round), None);
         assert_eq!(result(Some(-7)).0, "Lost, took 7");
     }
 }

@@ -1,5 +1,6 @@
 //! Colours and fonts, the same as in the overlay.
 
+use bo_data::odds::Luck;
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontFamily, FontId, RichText, Stroke, TextStyle,
 };
@@ -96,6 +97,20 @@ pub fn sign(value: f32) -> Color32 {
         value if value > 0.0 => UP,
         value if value < 0.0 => DOWN,
         _ => MUTED,
+    }
+}
+
+/// What is behind the luck in fights.
+pub const LUCK: &str = "Before every fight, the simulator works out your chance to win it. Added \
+    up, these chances are the wins you could expect. If you won clearly more fights than that, you \
+    were lucky. The more fights there are, the bigger the difference has to be. Fights that can \
+    only be guessed do not count.";
+
+/// The colour for good and bad luck.
+pub fn luck(luck: &Luck) -> Color32 {
+    match luck.level() {
+        0 => TEXT,
+        level => sign(f32::from(level)),
     }
 }
 

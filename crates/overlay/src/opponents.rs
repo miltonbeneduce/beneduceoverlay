@@ -201,6 +201,9 @@ impl Details {
             triples => format!("{triples} triples"),
         });
         facts.extend(self.main.map(str::to_owned));
+        if let Some((attack, health)) = self.opponent.seen.as_ref().and_then(|seen| seen.deity) {
+            facts.push(format!("Deity {attack}/{health}"));
+        }
         if let Some(Rank { rank, rating }) = self.rank {
             facts.push(format!("{rating} MMR, #{rank}"));
         }
@@ -302,6 +305,7 @@ pub mod tests {
         Arc::new(SeenBoard {
             round: 5,
             minions: cards.iter().map(minion).collect(),
+            deity: Some((466, 397)),
         })
     }
 
@@ -392,7 +396,10 @@ pub mod tests {
         };
         let first = details(Some(1)).unwrap();
         assert_eq!(first.name, "Hero A");
-        assert_eq!(first.facts(), "Tavern tier 4  ·  1 triple  ·  Demon");
+        assert_eq!(
+            first.facts(),
+            "Tavern tier 4  ·  1 triple  ·  Demon  ·  Deity 466/397"
+        );
         assert_eq!(first.seen(), "Board on turn 5, 3 turns ago");
         assert_eq!(first.draw(&painter).unwrap().width, 348);
         let second = details(Some(2)).unwrap();

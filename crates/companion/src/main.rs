@@ -4,12 +4,15 @@
 
 mod chart;
 mod history;
+mod logo;
 mod pictures;
 mod review;
 mod settings;
 mod theme;
+mod trial;
 
 use anyhow::Context as _;
+use bo_core::game::Fight;
 use bo_data::{
     Bracket,
     cards::base_hero,
@@ -35,7 +38,7 @@ use windows::{
     core::{HSTRING, w},
 };
 
-const TITLE: &str = "BeneduceOverlay: history, review and settings";
+const TITLE: &str = "Beneduce Overlay: history, review and settings";
 /// How often new matches are looked for.
 const REFRESH: Duration = Duration::from_secs(5);
 
@@ -65,6 +68,14 @@ impl Shared {
             None => Vec::new(),
         }
     }
+
+    fn fight(&self, game: i64, round: u32) -> Option<Fight> {
+        let fight = self.store.as_ref()?.fight(game, round);
+        fight.unwrap_or_else(|error| {
+            eprintln!("{error:#}");
+            None
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -84,6 +95,7 @@ struct App {
     review: review::Review,
     settings: settings::File,
     pictures: Pictures,
+    logo: logo::Logo,
     problem: Option<String>,
     accent: Option<egui::Color32>,
     #[cfg(debug_assertions)]
@@ -129,6 +141,7 @@ impl App {
             review: review::Review::default(),
             settings,
             pictures: Pictures::new(ctx.clone()),
+            logo: logo::Logo::default(),
             problem,
             accent: None,
             #[cfg(debug_assertions)]
@@ -195,6 +208,7 @@ impl eframe::App for App {
                     }
                     ui.add_space(10.0);
                 }
+                self.logo.show(ui, accent);
             });
             ui.add_space(8.0);
             if let Some(problem) = &self.problem {
@@ -238,8 +252,10 @@ fn main() {
     if show_running() {
         return;
     }
+    let accent = settings::File::standard().now.accent_rgb();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(logo::icon(theme::color(accent)))
             .with_inner_size([1240.0, 800.0])
             .with_min_inner_size([980.0, 560.0]),
         ..Default::default()
@@ -256,7 +272,7 @@ fn main() {
             MessageBoxW(
                 None,
                 &HSTRING::from(text),
-                w!("BeneduceOverlay"),
+                w!("Beneduce Overlay"),
                 MB_OK | MB_ICONERROR,
             );
         }
@@ -344,6 +360,8 @@ mod tests {
             rating: None,
             rating_after: None,
             luck: None,
+            deity: None,
+            totals: None,
         }
     }
 

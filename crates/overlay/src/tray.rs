@@ -2,6 +2,7 @@
 
 use anyhow::Result;
 use bo_core::{
+    logo,
     settings::{Panels, Settings},
     tribe::Tribe,
 };
@@ -17,9 +18,9 @@ use windows::{
             },
             WindowsAndMessaging::{
                 AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu,
-                GetCursorPos, HICON, HMENU, ICONINFO, MF_CHECKED, MF_GRAYED, MF_POPUP,
-                MF_SEPARATOR, MF_STRING, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD,
-                TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP,
+                GetCursorPos, GetSystemMetrics, HICON, HMENU, ICONINFO, MF_CHECKED, MF_GRAYED,
+                MF_POPUP, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SetForegroundWindow, TPM_NONOTIFY,
+                TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP,
             },
         },
     },
@@ -88,7 +89,7 @@ impl Tray {
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         data.uCallbackMessage = WM_TRAY;
         data.hIcon = self.icon;
-        copy(&mut data.szTip, "BeneduceOverlay");
+        copy(&mut data.szTip, "Beneduce Overlay");
         // SAFETY: `data` is fully initialised.
         let _ = unsafe { Shell_NotifyIconW(NIM_ADD, &data) };
     }
@@ -97,7 +98,7 @@ impl Tray {
         let mut data = self.data();
         data.uFlags = NIF_INFO;
         data.dwInfoFlags = NIIF_INFO;
-        copy(&mut data.szInfoTitle, "BeneduceOverlay");
+        copy(&mut data.szInfoTitle, "Beneduce Overlay");
         copy(&mut data.szInfo, message);
         // SAFETY: `data` is fully initialised.
         let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
@@ -246,28 +247,21 @@ fn copy(target: &mut [u16], text: &str) {
     }
 }
 
-/// A dark disc with an accent ring.
+/// The sign of this program at exactly the size the tray shows.
 fn draw_icon(accent: [f32; 3]) -> Result<HICON> {
-    const SIZE: i32 = 32;
-    let mut pixels = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let (dx, dy) = (x as f32 - 15.5, y as f32 - 15.5);
-            let distance = dx.hypot(dy);
-            let alpha = (15.5 - distance).clamp(0.0, 1.0);
-            let ring = (distance - 9.5)
-                .clamp(0.0, 1.0)
-                .max(4.5 - distance)
-                .clamp(0.0, 1.0);
-            let [r, g, b] = accent.map(|c| ((0.08 + (c - 0.08) * ring) * 255.0) as u8);
-            pixels.extend([b, g, r, (alpha * 255.0) as u8]);
-        }
-    }
-    let mask = [0u8; (SIZE * SIZE / 8) as usize];
+    // SAFETY: only asks for a number.
+    let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 256);
+    let pixels = logo::draw(size as usize, accent);
+    let pixels: Vec<u8> = pixels
+        .iter()
+        .flat_map(|&[r, g, b, a]| [b, g, r, a])
+        .collect();
+    // One bit per pixel, in rows of whole 16-bit words. The alpha above decides instead.
+    let mask = vec![0u8; (size as usize).div_ceil(16) * 2 * size as usize];
     // SAFETY: both buffers match the given sizes; the bitmaps are freed after the icon copied them.
     unsafe {
-        let color = CreateBitmap(SIZE, SIZE, 1, 32, Some(pixels.as_ptr().cast()));
-        let mask = CreateBitmap(SIZE, SIZE, 1, 1, Some(mask.as_ptr().cast()));
+        let color = CreateBitmap(size, size, 1, 32, Some(pixels.as_ptr().cast()));
+        let mask = CreateBitmap(size, size, 1, 1, Some(mask.as_ptr().cast()));
         let icon = CreateIconIndirect(&ICONINFO {
             fIcon: true.into(),
             hbmMask: mask,
@@ -277,5 +271,17 @@ fn draw_icon(accent: [f32; 3]) -> Result<HICON> {
         let _ = DeleteObject(color.into());
         let _ = DeleteObject(mask.into());
         Ok(icon?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_accepts_the_icon() {
+        let icon = draw_icon([0.9, 0.6, 0.2]).unwrap();
+        // SAFETY: the icon was just created and is freed once.
+        unsafe { DestroyIcon(icon).unwrap() };
     }
 }

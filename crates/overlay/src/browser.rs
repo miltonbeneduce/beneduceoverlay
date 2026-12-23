@@ -189,7 +189,8 @@ impl Bar {
 
 const COLUMNS: usize = 5;
 const CARD: f32 = 82.0;
-const GAP: f32 = 4.0;
+/// Room for the outlines of two groups.
+const GAP: f32 = 8.0;
 const MARGIN: f32 = 8.0;
 const WIDTH: f32 = COLUMNS as f32 * (CARD + GAP) - GAP + 2.0 * MARGIN;
 const ROW: f32 = CARD * RATIO + GAP;
@@ -197,6 +198,53 @@ const HEAD: f32 = 38.0;
 const FOOT: f32 = 28.0;
 const TAB: f32 = 62.0;
 const CLOSE: f32 = 30.0;
+/// From the middle between two cards to the outline of a group.
+const INSET: f32 = 1.75;
+
+/// The corners of the areas that the cards `first..=last` fill, clockwise. Cards that continue in
+/// the next row without touching the first ones need two areas. Points are in units of cells, with
+/// the side of the area each lies on: -1 for left or top, 1 for right or bottom.
+fn areas(first: usize, last: usize) -> Vec<Vec<[(usize, f32); 2]>> {
+    const LEFT: f32 = -1.0;
+    const RIGHT: f32 = 1.0;
+    let (top, bottom) = (first / COLUMNS, last / COLUMNS);
+    let (start, end) = (first % COLUMNS, last % COLUMNS + 1);
+    let area = |start, end, top, bottom| {
+        vec![
+            [(start, LEFT), (top, LEFT)],
+            [(end, RIGHT), (top, LEFT)],
+            [(end, RIGHT), (bottom, RIGHT)],
+            [(start, LEFT), (bottom, RIGHT)],
+        ]
+    };
+    if top == bottom {
+        return vec![area(start, end, top, top + 1)];
+    }
+    if top + 1 == bottom && end <= start {
+        return vec![
+            area(start, COLUMNS, top, top + 1),
+            area(0, end, bottom, bottom + 1),
+        ];
+    }
+    let mut corners = vec![
+        [(start, LEFT), (top, LEFT)],
+        [(COLUMNS, RIGHT), (top, LEFT)],
+    ];
+    if end < COLUMNS {
+        // The last row is shorter.
+        corners.push([(COLUMNS, RIGHT), (bottom, RIGHT)]);
+        corners.push([(end, RIGHT), (bottom, RIGHT)]);
+    }
+    let right = end.min(COLUMNS);
+    corners.push([(right, RIGHT), (bottom + 1, RIGHT)]);
+    corners.push([(0, LEFT), (bottom + 1, RIGHT)]);
+    if start > 0 {
+        // The first row begins later.
+        corners.push([(0, LEFT), (top + 1, LEFT)]);
+        corners.push([(start, LEFT), (top + 1, LEFT)]);
+    }
+    vec![corners]
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Target {
@@ -219,6 +267,8 @@ pub enum Click {
 pub struct Browser {
     open: Open,
     cards: Vec<Card>,
+    /// The type each card is listed under. Empty for a search, which is not sorted by type.
+    groups: Vec<Option<Tribe>>,
     /// Small ones, then the large one of the card under the mouse.
     pictures: Vec<Option<Arc<Art>>>,
     total: usize,
@@ -258,9 +308,15 @@ impl Browser {
         let pages = found.len().div_ceil(per_page).max(1);
         let page = page.min(pages - 1);
         let shown = found.iter().skip(page * per_page).take(per_page);
+        let cards: Vec<Card> = shown.map(|&card| card.clone()).collect();
+        let groups = match open {
+            Open::Search(_) => Vec::new(),
+            _ => cards.iter().map(|card| card.group(lobby)).collect(),
+        };
         Some(Self {
             open: open.clone(),
-            cards: shown.map(|&card| card.clone()).collect(),
+            cards,
+            groups,
             pictures: Vec::new(),
             total: found.len(),
             page,
@@ -377,6 +433,40 @@ impl Browser {
         (page < self.pages).then_some(Click::Page(page))
     }
 
+    /// Surrounds the cards of each type and names it. Cards without a type stay as they are.
+    fn draw_groups(&self, painter: &Painter) -> Result<()> {
+        let px = |units: f32| units * self.scale;
+        let [r, g, b] = self.accent;
+        let mut first = 0;
+        for group in self.groups.chunk_by(|a, b| a == b) {
+            let last = first + group.len() - 1;
+            if let Some(tribe) = group[0] {
+                for area in areas(first, last) {
+                    let corner = |[(column, x), (row, y)]: [(usize, f32); 2]| {
+                        let (middle, inset) = (GAP / 2.0, INSET);
+                        (
+                            px(MARGIN - middle + column as f32 * (CARD + GAP) - x * inset),
+                            px(HEAD - middle + row as f32 * ROW - y * inset),
+                        )
+                    };
+                    let corners: Vec<_> = area.into_iter().map(corner).collect();
+                    let line = px(1.5).max(1.0);
+                    painter.outline(&corners, px(7.0), line, [r, g, b, 1.0])?;
+                    let (left, top) = corners[0];
+                    let name = label(tribe.name(), px(10.0), 700, DARK);
+                    let half = painter.measure(&name)? / 2.0 + px(5.0);
+                    let middle = left + px((CARD + GAP) / 2.0 - INSET);
+                    let (top, bottom) = (top - px(4.0), top + px(9.0));
+                    let tag = [middle - half, top, middle + half, bottom];
+                    painter.round(tag, px(4.0), [r, g, b, 1.0])?;
+                    painter.centered(&name, middle, top - px(0.5), bottom)?;
+                }
+            }
+            first = last + 1;
+        }
+        Ok(())
+    }
+
     pub fn draw(&self, painter: &Painter) -> Result<Bitmap> {
         let px = |units: f32| units * self.scale;
         let [r, g, b] = self.accent;
@@ -429,6 +519,7 @@ impl Browser {
                     painter.paragraph(&name, area)?;
                 }
             }
+            self.draw_groups(painter)?;
             if self.cards.is_empty() {
                 let text = match &self.open {
                     Open::Search(text) if text.trim().is_empty() => {
@@ -481,12 +572,13 @@ impl Browser {
 pub mod tests {
     use super::*;
 
-    /// Twelve tier 1 minions, one spell.
+    /// Twelve tier 1 minions, seven of them Beasts, and one spell.
     pub fn many() -> Cards {
         let mut list: Vec<String> = (0..12)
             .map(|n| {
+                let race = if n < 7 { r#""race":"BEAST","# } else { "" };
                 format!(
-                    r#"{{"id":"M{n}","dbfId":{n},"name":"Minion {n}","type":"MINION",
+                    r#"{{"id":"M{n}","dbfId":{n},"name":"Minion {n}","type":"MINION",{race}
                     "techLevel":1,"isBattlegroundsPoolMinion":true}}"#
                 )
             })
@@ -542,7 +634,7 @@ pub mod tests {
                 (open, page),
                 false,
                 1.0,
-                310,
+                320,
             )
         };
         let first = browser(&FIRST, 0).unwrap();
@@ -570,7 +662,7 @@ pub mod tests {
         });
         assert_eq!(asked.len(), 11);
         assert_eq!(asked[10], (asked[6].0.clone(), 290));
-        assert_eq!(hovered.enlarged().unwrap().1, 156);
+        assert_eq!(hovered.enlarged().unwrap().1, 160);
         assert!(
             Browser::new(
                 Stage::Idle,
@@ -584,6 +676,35 @@ pub mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn a_group_is_surrounded_without_its_neighbours() {
+        // Part of one row: a rectangle around the cells 1 to 3.
+        let one = areas(1, 3);
+        assert_eq!((one.len(), one[0].len()), (1, 4));
+        assert_eq!(one[0][0], [(1, -1.0), (0, -1.0)]);
+        assert_eq!(one[0][2], [(4, 1.0), (1, 1.0)]);
+        // The end of a row and the start of the next do not touch.
+        assert_eq!(areas(3, 5).iter().map(Vec::len).collect::<Vec<_>>(), [4, 4]);
+        assert_eq!(areas(3, 7).len(), 2);
+        // Now they share a column.
+        assert_eq!(areas(3, 8).iter().map(Vec::len).collect::<Vec<_>>(), [8]);
+        // Whole rows, with only one end that is shorter.
+        for (first, last, corners) in [(0, 9, 4), (0, 11, 6), (2, 14, 6), (2, 11, 8)] {
+            let areas = areas(first, last);
+            assert_eq!(
+                (areas.len(), areas[0].len()),
+                (1, corners),
+                "{first} {last}"
+            );
+            // Sides are straight.
+            let area = &areas[0];
+            for (index, corner) in area.iter().enumerate() {
+                let next = area[(index + 1) % area.len()];
+                assert!((corner[0] == next[0]) != (corner[1] == next[1]));
+            }
+        }
     }
 
     #[test]

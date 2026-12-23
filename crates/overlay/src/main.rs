@@ -14,6 +14,8 @@ mod pictures;
 #[cfg(test)]
 mod preview;
 mod profile;
+mod ratings;
+mod recap;
 mod session;
 mod source;
 mod stats;
@@ -65,7 +67,7 @@ fn main() {
             MessageBoxW(
                 None,
                 &HSTRING::from(format!("{error:#}")),
-                w!("BeneduceOverlay"),
+                w!("Beneduce Overlay"),
                 MB_OK | MB_ICONERROR,
             );
         }

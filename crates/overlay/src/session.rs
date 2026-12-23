@@ -2,19 +2,20 @@
 
 use crate::{
     canvas::{BORDER, Bitmap, Color, MUTED, Painter, TEXT, Text},
-    odds::whole,
+    odds::{DOWN, UP, luck_color, whole},
 };
 use anyhow::Result;
 use bo_core::{game::Stage, settings::Settings};
-use bo_data::cards::{Cards, base_hero};
+use bo_data::{
+    cards::{Cards, base_hero},
+    odds::Luck,
+};
 use bo_store::Game;
 
 const WIDTH: f32 = 250.0;
 const MARGIN: f32 = 12.0;
 const ROW: f32 = 25.0;
 const LISTED: usize = 10;
-const UP: Color = [0.45, 0.78, 0.56, 1.0];
-const DOWN: Color = [0.90, 0.48, 0.45, 1.0];
 
 /// What the panel shows. Redrawing is skipped while this stays equal.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,7 +23,7 @@ pub struct Session {
     rating: Option<i32>,
     /// Place, hero name and rating change, newest first.
     games: Vec<(u8, String, Option<i32>)>,
-    luck: Option<f32>,
+    luck: Option<Luck>,
     accent: [f32; 3],
     scale: f32,
 }
@@ -43,7 +44,6 @@ impl Session {
         if !between || !settings.panels.session || (games.is_empty() && rating.is_none()) {
             return None;
         }
-        let luck: Vec<f32> = games.iter().filter_map(|game| game.luck).collect();
         let row = |game: &Game| {
             let hero = cards.get(base_hero(&game.hero));
             let name = hero.map_or_else(|| "Unknown hero".to_owned(), |hero| hero.name.clone());
@@ -52,7 +52,7 @@ impl Session {
         Some(Self {
             rating: rating.or_else(|| games.iter().find_map(|game| game.rating_after)),
             games: games.iter().map(row).collect(),
-            luck: (!luck.is_empty()).then(|| luck.iter().sum()),
+            luck: Luck::total(games.iter().filter_map(|game| game.luck)),
             accent: settings.accent_rgb(),
             scale,
         })
@@ -121,11 +121,12 @@ impl Session {
             let summary = text(self.summary(), 12.0, 400, TEXT);
             painter.text(&summary, left, px(y), px(y + 18.0))?;
             y += 18.0;
-            if let Some(luck) = self.luck {
-                // Avoids showing "-0.0".
-                let luck = (luck * 10.0).round() / 10.0 + 0.0;
-                let line = text(format!("Luck in fights: {luck:+.1} wins"), 12.0, 400, MUTED);
-                painter.text(&line, left, px(y), px(y + 18.0))?;
+            if let Some(luck) = &self.luck {
+                let name = text(luck.name().into(), 12.0, 700, luck_color(luck));
+                painter.text(&name, left, px(y), px(y + 18.0))?;
+                let x = left + painter.measure(&name)? + px(6.0);
+                let detail = painter.fit(text(luck.detail(), 12.0, 400, MUTED), right - x)?;
+                painter.text(&detail, x, px(y), px(y + 18.0))?;
                 y += 18.0;
             }
             if rows.is_empty() {
@@ -181,7 +182,12 @@ pub mod tests {
             comp: None,
             rating: change.map(|_| 4500),
             rating_after: change.map(|change| 4500 + change),
-            luck: Some(-0.3),
+            luck: Some(Luck {
+                wins: -0.5,
+                variance: 0.2,
+            }),
+            deity: None,
+            totals: None,
         }
     }
 

@@ -7,12 +7,16 @@ use crate::{
     apm::Apm,
     clock::{elapsed_ms, line_clock_ms},
     offer::HeroOffer,
-    table::{self, Table},
+    table::{self, Deity, Table},
+    totals::Totals,
 };
+use anyhow::Result;
 use bg_state_engine::{Change, Combat, Minion, Phase, Snapshot, Tracker};
+use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    io::BufReader,
     sync::Arc,
     time::Duration,
 };
@@ -36,6 +40,9 @@ pub struct Finished {
     pub hero: String,
     pub place: u8,
     pub rounds: Vec<Round>,
+    /// The player's deity as it was at the end.
+    pub deity: Option<Deity>,
+    pub totals: Totals,
 }
 
 /// One fight of a finished match, with both boards as they entered it.
@@ -48,6 +55,8 @@ pub struct Round {
     pub opponent_tier: Option<u8>,
     pub board: Vec<SeenMinion>,
     pub opposing: Vec<SeenMinion>,
+    /// Everything the simulator needs, from [`Fight::pack`]. Empty if it is not known.
+    pub fight: Vec<u8>,
 }
 
 /// A fight exactly as it was first logged. Later the log fills in cards that were still hidden when
@@ -62,6 +71,25 @@ impl PartialEq for Fight {
 }
 
 impl Eq for Fight {}
+
+impl Fight {
+    /// The start of the fight in a few kilobytes, to simulate it again later.
+    pub fn pack(&self) -> Result<Vec<u8>> {
+        let start = Combat {
+            // The boards at the first attack, which nothing needs that begins at the start.
+            snapshot: None,
+            ..(*self.0).clone()
+        };
+        let mut packed = DeflateEncoder::new(Vec::new(), Compression::default());
+        serde_json::to_writer(&mut packed, &start)?;
+        Ok(packed.finish()?)
+    }
+
+    pub fn unpack(packed: &[u8]) -> Result<Self> {
+        let fight = serde_json::from_reader(BufReader::new(DeflateDecoder::new(packed)))?;
+        Ok(Self(Arc::new(fight)))
+    }
+}
 
 /// The result of a fight the player has finished watching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +117,8 @@ pub struct Opponent {
 pub struct SeenBoard {
     pub round: u32,
     pub minions: Vec<SeenMinion>,
+    /// Attack and health of their deity, in lobbies with Aberrations.
+    pub deity: Option<(i32, i32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +138,8 @@ pub struct MatchView {
     pub apm: Apm,
     /// The log says the match is over, although the last fight may still be playing on screen.
     pub log_complete: bool,
+    /// The player's own seat.
+    pub seat: Option<u8>,
     /// Counts matches, so data from outside the log can be tied to one of them.
     pub match_number: u32,
     /// Offered heroes from left to right, until one is picked.
@@ -166,6 +198,18 @@ pub struct Game {
     matches: u64,
     opponents_at: Option<u32>,
     boards: BTreeMap<u8, Arc<SeenBoard>>,
+    /// The latest size of the player's deity in the log, which forgets it when the match ends. It
+    /// may be ahead of the screen, so it is only for the history.
+    deity: Option<Deity>,
+    /// Attack and health of the current opponent's deity, and of all by round. Also ahead.
+    rival: (i32, i32),
+    rivals: BTreeMap<u32, (i32, i32)>,
+    /// The round of the fight that is being logged.
+    fighting: Option<u32>,
+    /// Every fight of this match as it was first logged.
+    packed: BTreeMap<u32, Vec<u8>>,
+    /// Log time when the match began.
+    began: Option<u32>,
 }
 
 impl Game {
@@ -191,23 +235,27 @@ impl Game {
     pub fn release_finished(&mut self) {
         if self.view.stage == Stage::GameOver {
             self.tracker.compact_completed_match();
+            self.packed.clear();
         }
     }
 
     /// Feeds one log line. Returns `true` when the view changed.
     pub fn ingest(&mut self, line: &[u8]) -> bool {
+        // Only the log itself, not its repetition while the screen follows.
+        let about_deity = table::changes_deity(line) && contains(line, b"GameState.");
+        let own_deity = about_deity.then(|| self.tracker.live_bg_counters().deity_stats);
         let changed = match self.tracker.ingest(line) {
             Change::Match | Change::Phase => self.phase_changed(line) | self.look_at_shop(),
             Change::Action => self.action_logged() | self.look_at_shop(),
             Change::Combat => self.fight_logged(),
             Change::None | Change::Triple => false,
         } | self.look_at_opponents(line);
+        if let Some(before) = own_deity {
+            self.deity_logged(line, before);
+        }
         // Set up at the start of the first turn.
-        let timewarps = self.view.turn <= 1
-            && !self.view.timewarps
-            && line
-                .windows(TIMEWARP_CARD.len())
-                .any(|part| part == TIMEWARP_CARD);
+        let timewarps =
+            self.view.turn <= 1 && !self.view.timewarps && contains(line, TIMEWARP_CARD);
         self.view.timewarps |= timewarps;
         // Heroes are only offered before the first turn.
         let picking = self.view.turn == 0
@@ -238,6 +286,38 @@ impl Game {
         changed
     }
 
+    /// The log names an opponent's deity after the opponent, whom the tracker does not know by
+    /// name. A change that leaves the player's own deity as it was belongs to the opponent.
+    fn deity_logged(&mut self, line: &[u8], before: (i32, i32)) {
+        let raw = self.tracker.live_bg_counters();
+        if raw.deity_stats != before {
+            // One of them is set to zero before the other.
+            if let Some(deity) = table::deity(&raw)
+                && deity.attack > 0
+                && deity.health > 0
+            {
+                self.deity = Some(deity);
+            }
+        } else if let Some((is_attack, value)) = table::deity_change(line) {
+            if is_attack {
+                self.rival.0 = value;
+            } else {
+                self.rival.1 = value;
+            }
+            self.remember_rival();
+        }
+    }
+
+    fn remember_rival(&mut self) {
+        // Both are zero again after the fight.
+        if let Some(round) = self.fighting
+            && self.rival.0 > 0
+            && self.rival.1 > 0
+        {
+            self.rivals.insert(round, self.rival);
+        }
+    }
+
     fn phase_changed(&mut self, line: &[u8]) -> bool {
         let Some(snapshot) = self.tracker.snapshot() else {
             return false;
@@ -249,6 +329,10 @@ impl Game {
             self.matches += 1;
             self.opponents_at = None;
             self.boards.clear();
+            self.deity = None;
+            self.rivals.clear();
+            self.packed.clear();
+            self.began = line_clock_ms(line);
             self.view = MatchView {
                 id: self.matches,
                 match_number: snapshot.match_number,
@@ -257,6 +341,10 @@ impl Game {
             self.offer = HeroOffer::default();
             self.counted_actions = 0;
         }
+        if snapshot.phase != Phase::Combat {
+            (self.fighting, self.rival) = (None, (0, 0));
+        }
+        self.view.seat = snapshot.local_seat;
         // Duos is out of scope, so the overlay stays hidden there.
         let stage = if snapshot.mode.contains("DUO") {
             Stage::Idle
@@ -275,7 +363,11 @@ impl Game {
         self.view.stage = stage;
         self.view.log_complete = snapshot.phase == Phase::GameOver;
         if self.view.log_complete && self.view.finished.is_none() {
-            self.view.finished = finished(&snapshot).map(Arc::new);
+            let now = line_clock_ms(line);
+            let length = self.began.zip(now).map(|(from, to)| elapsed_ms(from, to));
+            // The place may arrive a little later, so this may take another attempt.
+            let finished = finished(&snapshot, self.deity, &self.packed, length);
+            self.view.finished = finished.map(Arc::new);
         }
         if matches!(stage, Stage::Shop | Stage::Combat) {
             self.view.turn = visible_turn(stage, snapshot.phase, snapshot.round);
@@ -291,7 +383,14 @@ impl Game {
         let known = self.view.fight.as_ref().map(|known| known.0.round);
         let new = known != Some(fight.round);
         if new {
-            self.view.fight = Some(Fight(Arc::new(fight.clone())));
+            let (round, fight) = (fight.round, Fight(Arc::new(fight.clone())));
+            match fight.pack() {
+                Ok(packed) => drop(self.packed.insert(round, packed)),
+                Err(error) => eprintln!("the fight cannot be kept: {error:#}"),
+            }
+            self.view.fight = Some(fight);
+            self.fighting = Some(round);
+            self.remember_rival();
         }
         self.collect_outcomes() | new
     }
@@ -355,7 +454,12 @@ impl Game {
             if let (Some(_), Some(seat)) = (hero, seat)
                 && self.boards.get(&seat).is_none_or(|b| b.round < fight.round)
             {
-                self.boards.insert(seat, Arc::new(seen_board(fight)));
+                let deity = self.rivals.get(&fight.round).copied();
+                let board = SeenBoard {
+                    deity,
+                    ..seen_board(fight)
+                };
+                self.boards.insert(seat, Arc::new(board));
             }
         }
         let opponents: Vec<Opponent> = snapshot
@@ -413,7 +517,12 @@ impl Game {
 }
 
 /// `None` for a match without a known place, such as one that was left while it ran.
-fn finished(snapshot: &Snapshot) -> Option<Finished> {
+fn finished(
+    snapshot: &Snapshot,
+    deity: Option<Deity>,
+    packed: &BTreeMap<u32, Vec<u8>>,
+    length_ms: Option<u32>,
+) -> Option<Finished> {
     if snapshot.mode.contains("DUO") {
         return None;
     }
@@ -430,12 +539,16 @@ fn finished(snapshot: &Snapshot) -> Option<Finished> {
                 .map_or(&fight.friendly, |start| &start.friendly),
         ),
         opposing: seen_board(fight).minions,
+        fight: packed.get(&fight.round).cloned().unwrap_or_default(),
     });
+    let rounds: Vec<Round> = rounds.collect();
     Some(Finished {
         key: snapshot.game_seed?.to_string(),
         hero: snapshot.local_hero.clone()?,
         place: snapshot.observed_placement?,
-        rounds: rounds.collect(),
+        totals: Totals::new(snapshot, &rounds, length_ms.unwrap_or(0) / 1000),
+        rounds,
+        deity,
     })
 }
 
@@ -445,7 +558,12 @@ fn seen_board(fight: &Combat) -> SeenBoard {
     SeenBoard {
         round: fight.round,
         minions: minions(start.map_or(&fight.opposing, |start| &start.opposing)),
+        deity: None,
     }
+}
+
+fn contains(line: &[u8], part: &[u8]) -> bool {
+    line.windows(part.len()).any(|window| window == part)
 }
 
 fn minions(list: &[Minion]) -> Vec<SeenMinion> {
@@ -559,6 +677,93 @@ mod tests {
         feed(&mut game, &START);
         assert_eq!((game.view().stage, game.view().turn), (Stage::Shop, 1));
         assert!(!game.view().log_complete);
+    }
+
+    #[test]
+    fn remembers_the_deity_after_the_match() {
+        let mut game = Game::default();
+        feed(
+            &mut game,
+            &[
+                "D 18:00:00.0000000 GameState.DebugPrintPower() - CREATE_GAME",
+                "D 18:00:00.0000000 GameState.DebugPrintPower() - GameEntity EntityID=1",
+                "D 18:00:00.0000000 GameState.DebugPrintPower() - tag=BACON_GLOBAL_OLD_GOD_DBID value=130610",
+                "D 18:00:00.0000000 GameState.DebugPrintPower() - Player EntityID=2 PlayerID=1",
+                "D 18:00:00.0000000 GameState.DebugPrintPower() - Player EntityID=3 PlayerID=2",
+                "D 18:00:00.0000000 GameState.DebugPrintGame() - PlayerID=1, PlayerName=Local#1111",
+                "D 18:00:00.0000000 GameState.DebugPrintGame() - GameType=GT_BATTLEGROUNDS",
+                "D 18:00:40.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=1 tag=TURN value=1",
+                "D 18:00:40.0000000 GameState.DebugPrintPower() - FULL_ENTITY - Creating ID=10 CardID=TB_BaconShop_HERO_18",
+                "D 18:00:40.0000000 GameState.DebugPrintPower() - tag=CONTROLLER value=1",
+                "D 18:00:40.0000000 GameState.DebugPrintPower() - tag=CARDTYPE value=HERO",
+                "D 18:00:40.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=2 tag=HERO_ENTITY value=10",
+                "D 18:00:50.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=2 tag=BACON_OLD_GOD_ATTACK value=7 ",
+                "D 18:00:50.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=2 tag=BACON_OLD_GOD_HEALTH value=4 ",
+                "D 18:01:20.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=1 tag=TURN value=2",
+                "D 18:01:21.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=2 tag=BACON_OLD_GOD_ATTACK value=12 ",
+                "D 18:01:21.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=2 tag=BACON_OLD_GOD_HEALTH value=9 ",
+            ],
+        );
+        let last = Some(Deity {
+            dbf: 130_610,
+            attack: 12,
+            health: 9,
+        });
+        assert_eq!(game.deity, last);
+        feed(
+            &mut game,
+            &[
+                "D 18:01:30.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=2 tag=BACON_OLD_GOD_ATTACK value=0 ",
+                "D 18:01:30.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=2 tag=BACON_OLD_GOD_HEALTH value=0 ",
+                "D 18:02:00.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=STATE value=COMPLETE ",
+            ],
+        );
+        assert!(game.view().log_complete);
+        assert_eq!(game.deity, last);
+        feed(&mut game, &START);
+        assert_eq!(game.deity, None);
+    }
+
+    #[test]
+    fn tells_the_opponents_deity_from_the_players_own() {
+        let mut game = Game::default();
+        feed(&mut game, &START);
+        let set = |name: &str, tag: &str, value: i32| {
+            format!(
+                "D 18:01:21.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity={name} tag=BACON_OLD_GOD_{tag} value={value} "
+            )
+        };
+        // Logged before the first attack.
+        for line in [set("Rival", "ATTACK", 466), set("Rival", "HEALTH", 397)] {
+            game.ingest(line.as_bytes());
+        }
+        assert!(game.rivals.is_empty() && game.deity.is_none());
+        game.fighting = Some(4);
+        game.remember_rival();
+        for line in [
+            set("Rival", "ATTACK", 471),
+            set("Rival", "HEALTH", 402),
+            // The screen follows with the older number.
+            set("Rival", "ATTACK", 466).replace("GameState", "PowerTaskList"),
+            set("Rival", "ATTACK", 0),
+            set("Rival", "HEALTH", 0),
+        ] {
+            game.ingest(line.as_bytes());
+        }
+        assert_eq!(game.rivals, BTreeMap::from([(4, (471, 402))]));
+    }
+
+    #[test]
+    fn a_packed_fight_comes_back() {
+        let fight = serde_json::json!({
+            "round": 7, "clock": "", "expected_opponent_seat": 3,
+            "observed_opponent_seat": 3, "observed_opponent_hero": "HERO",
+            "observed_ghost": null, "friendly": [], "opposing": []
+        });
+        let fight = Fight(Arc::new(serde_json::from_value(fight).unwrap()));
+        let back = Fight::unpack(&fight.pack().unwrap()).unwrap();
+        assert_eq!((back.0.round, back.0.observed_opponent_seat), (7, Some(3)));
+        assert!(Fight::unpack(b"nothing").is_err());
     }
 
     #[test]

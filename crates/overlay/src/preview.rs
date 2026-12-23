@@ -8,6 +8,8 @@ use crate::{
     odds::{OddsPanel, tests as odds},
     opponents::{Details, Labels, tests as opponents},
     pictures::{self, Key},
+    ratings::{Ratings, tests as ratings},
+    recap::{Recap, tests as recap},
     session::{Session, tests as session},
     table::{Buffs, Season, Stats, tests as table},
 };
@@ -177,7 +179,22 @@ fn combat_panels_do_not_leak() {
     let view = opponents::shop(vec![opponents::opponent(1, 30, Some(seen))]);
     let cards = opponents::sample_cards();
     let games = [session::game(1, Some(68)), session::game(6, Some(-40))];
+    let last = recap::finished("HERO_A", &[("BEAST", 12, 34, true)]);
+    let start = MatchView {
+        stage: Stage::HeroPick,
+        ..Default::default()
+    };
     crate::canvas::assert_no_leak(|_| {
+        let over = Stage::GameOver;
+        Recap::new(Some(&last), over, None, &settings, &cards, 1.0)
+            .unwrap()
+            .draw(&painter)
+            .unwrap();
+        let lobby = Some(ratings::lobby(&[(1, 9000), (5, 8200)]));
+        Ratings::new(&start, start.stage, &settings, lobby, Some(8500), 1.0)
+            .unwrap()
+            .draw(&painter)
+            .unwrap();
         Session::new(
             Stage::Idle,
             Some(true),

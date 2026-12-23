@@ -13,6 +13,8 @@ use crate::{
     opponents::{self, Details, Labels},
     pictures::{Pictures, User},
     profile::Profile,
+    ratings::Ratings,
+    recap::{Photo, Recap},
     session::Session,
     source::{self, Latest, Shared},
     stats::Stats,
@@ -105,6 +107,10 @@ struct App {
     opponent: Slot<Details>,
     simulator: Simulator,
     session: Slot<Session>,
+    recap: Slot<Recap>,
+    ratings: Slot<Ratings>,
+    /// The match that was seen running, and has no picture yet.
+    running: Option<u64>,
     history: History,
     profile: Profile,
     stats: Stats,
@@ -194,7 +200,7 @@ pub fn run(options: Options) -> Result<()> {
     let _instance = unsafe { CreateMutexW(None, false, w!("BeneduceOverlay.Running"))? };
     // SAFETY: reads the error set by the call above.
     if !replaying && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        anyhow::bail!("BeneduceOverlay is already running. Look for its icon in the tray.");
+        anyhow::bail!("Beneduce Overlay is already running. Look for its icon in the tray.");
     }
 
     let path = settings::default_path();
@@ -248,6 +254,9 @@ pub fn run(options: Options) -> Result<()> {
         opponent: Slot::new(false)?,
         simulator: Simulator::new(wake),
         session: Slot::new(false)?,
+        recap: Slot::new(false)?,
+        ratings: Slot::new(false)?,
+        running: None,
         history,
         profile: Profile::new(wake),
         stats,
@@ -332,7 +341,7 @@ fn create_window() -> Result<HWND> {
         Ok(CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("BeneduceOverlay"),
+            w!("Beneduce Overlay"),
             WS_POPUP,
             0,
             0,
@@ -375,7 +384,7 @@ fn ask_memory(reading: Reading) -> bool {
         }
     };
     let text = format!(
-        "Hearthstone does not write everything to its log. BeneduceOverlay can read this from the \
+        "Hearthstone does not write everything to its log. Beneduce Overlay can read this from the \
          game's memory instead: {what}.\n\n\
          It only reads and never changes anything in the game, and nothing it reads leaves this \
          PC. Still, Blizzard's rules do not allow programs that read the game's memory. We know of \
@@ -389,7 +398,7 @@ fn ask_memory(reading: Reading) -> bool {
         MessageBoxW(
             None,
             &HSTRING::from(text),
-            w!("BeneduceOverlay"),
+            w!("Beneduce Overlay"),
             MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND,
         )
     };
@@ -534,6 +543,8 @@ impl App {
             self.buffs.panel.hide();
             self.season.panel.hide();
             self.session.panel.hide();
+            self.recap.panel.hide();
+            self.ratings.panel.hide();
             self.counters.panel.hide();
             self.heroes.panel.hide();
             self.comps.panel.hide();
@@ -568,18 +579,33 @@ impl App {
             self.odds.panel.hide();
         }
         let painter = &self.painter;
+        let session = Session::new(
+            stage,
+            latest.on_screen,
+            &self.settings,
+            &data.cards,
+            &session,
+            self.profile.rating(),
+            scale,
+        );
+        let no_session = session.is_none();
         self.session.update(
-            Session::new(
+            session,
+            |content| content.draw(painter),
+            |size| layout::counters(game.area, size, scale),
+        )?;
+        let above = layout::counters(game.area, self.session.size, scale);
+        self.recap.update(
+            Recap::new(
+                latest.view.finished.as_ref(),
                 stage,
                 latest.on_screen,
                 &self.settings,
                 &data.cards,
-                &session,
-                self.profile.rating(),
                 scale,
             ),
             |content| content.draw(painter),
-            |size| layout::counters(game.area, size, scale),
+            |size| layout::below(above, no_session, size, scale),
         )?;
         let counters = Counters::new(&latest.view, stage, &self.settings, now, scale);
         let no_counters = counters.is_none();
@@ -603,10 +629,25 @@ impl App {
             |size| layout::below(above, no_counters, size, scale),
         )?;
         let above = layout::below(above, no_counters, self.luck.size, scale);
+        let season = Season::new(&latest.view, stage, &self.settings, &data.cards, scale);
+        let no_season = season.is_none();
         self.season.update(
-            Season::new(&latest.view, stage, &self.settings, &data.cards, scale),
+            season,
             |content| content.draw(painter),
             |size| layout::below(above, no_luck, size, scale),
+        )?;
+        let above = layout::below(above, no_luck, self.season.size, scale);
+        self.ratings.update(
+            Ratings::new(
+                &latest.view,
+                stage,
+                &self.settings,
+                self.profile.lobby(&latest.view),
+                self.profile.rating(),
+                scale,
+            ),
+            |content| content.draw(painter),
+            |size| layout::below(above, no_season, size, scale),
         )?;
         self.show_opponents(&latest.view, stage, &data.cards, game, scale)?;
         self.show_browser(&latest.view, stage, &data.cards, &lobby, game, scale)?;
@@ -855,7 +896,31 @@ impl App {
             self.profile.rating(),
             self.profile.settling(),
         );
+        self.photograph(&latest.view, stage, &now, data);
         self.history.session(&now)
+    }
+
+    /// Saves a picture of the last board once, and only of a match this program saw running.
+    fn photograph(&mut self, view: &MatchView, stage: Stage, now: &str, data: &Arc<Data>) {
+        if self.replaying {
+            return;
+        }
+        if matches!(stage, Stage::HeroPick | Stage::Shop | Stage::Combat) {
+            self.running = Some(view.id);
+        }
+        if stage == Stage::GameOver
+            && let Some(game) = &view.finished
+            && self.running.take_if(|id| *id == view.id).is_some()
+            && self.settings.panels.picture
+        {
+            Photo {
+                game: game.clone(),
+                data: data.clone(),
+                ended: now.to_owned(),
+                accent: self.settings.accent_rgb(),
+            }
+            .save();
+        }
     }
 
     fn show_opponents(

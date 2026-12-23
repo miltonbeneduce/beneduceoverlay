@@ -9,7 +9,7 @@ use bo_core::{
     layout::Rect,
     settings::Settings,
 };
-use bo_data::odds::{self, Odds};
+use bo_data::odds::{self, Luck, Odds, percent};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -22,6 +22,9 @@ use std::{
 const WIN: Color = [0.36, 0.74, 0.50, 1.0];
 const TIE: Color = [0.55, 0.57, 0.60, 1.0];
 const LOSS: Color = [0.86, 0.39, 0.36, 1.0];
+/// Numbers and words for good and bad luck or results.
+pub const UP: Color = [0.45, 0.78, 0.56, 1.0];
+pub const DOWN: Color = [0.90, 0.48, 0.45, 1.0];
 const WARNING: Color = [1.0, 0.72, 0.30, 1.0];
 
 /// Match and round.
@@ -227,9 +230,8 @@ impl OddsPanel {
 pub struct LuckPanel {
     last: Outcome,
     odds: Option<Arc<Odds>>,
-    /// Wins above what all fights so far promised. `None` before the first known odds.
-    total: Option<f32>,
-    accent: [f32; 3],
+    /// Of all fights so far. `None` before the first known odds.
+    total: Option<Luck>,
     scale: f32,
 }
 
@@ -250,55 +252,47 @@ impl LuckPanel {
             .iter()
             .filter_map(|outcome| Some((odds(outcome.round)??, outcome.damage)))
             .collect();
-        let sure = known.iter().any(|(odds, _)| odds.unsure.is_empty());
         Some(Self {
             last,
             odds: odds(last.round).flatten(),
-            total: sure.then(|| odds::luck(known.iter().map(|(odds, damage)| (&**odds, *damage)))),
-            accent: settings.accent_rgb(),
+            total: Luck::of(known.iter().map(|(odds, damage)| (&**odds, *damage))),
             scale,
         })
     }
 
-    fn lines(&self) -> (String, Option<String>) {
+    fn last(&self) -> String {
         let result = match self.last.damage {
             0 => "Tied".to_owned(),
             damage if damage > 0 => format!("Won by {damage}"),
             damage => format!("Lost by {}", -damage),
         };
-        let first = match &self.odds {
+        match &self.odds {
             Some(odds) if odds.unsure.is_empty() => {
                 let chance = percent(odds.chance_of(self.last.damage));
                 format!("{result}, a {chance} chance")
             }
             Some(_) => format!("{result}, odds were a guess"),
             None => result,
-        };
-        let total = self.total.map(|total| {
-            // Avoids showing "-0.0".
-            let total = (total * 10.0).round() / 10.0 + 0.0;
-            format!("{total:+.1} wins")
-        });
-        (first, total)
+        }
     }
 
     pub fn draw(&self, painter: &Painter) -> Result<Bitmap> {
         let px = |units: f32| units * self.scale;
-        let [r, g, b] = self.accent;
         let text = |text: &str, size: f32, weight: i32, color: Color| Text {
             text: text.into(),
             size: px(size),
             weight,
             color,
         };
-        let (last, total) = self.lines();
         let mut parts = vec![
             (text("LAST FIGHT", 11.0, 600, MUTED), px(6.0)),
-            (text(&last, 13.0, 600, TEXT), px(16.0)),
+            (text(&self.last(), 13.0, 600, TEXT), px(16.0)),
         ];
-        if let Some(total) = &total {
+        if let Some(total) = &self.total {
             parts.push((text("LUCK", 11.0, 600, MUTED), px(6.0)));
-            parts.push((text(total, 13.0, 700, [r, g, b, 1.0]), px(16.0)));
+            let name = text(total.name(), 13.0, 700, luck_color(total));
+            parts.push((name, px(6.0)));
+            parts.push((text(&total.detail(), 12.0, 400, TEXT), px(16.0)));
         }
         let mut x = px(12.0);
         let mut placed = Vec::new();
@@ -320,22 +314,20 @@ impl LuckPanel {
     }
 }
 
+pub fn luck_color(luck: &Luck) -> Color {
+    match luck.level() {
+        1.. => UP,
+        0 => TEXT,
+        _ => DOWN,
+    }
+}
+
 pub fn whole(bitmap: &Bitmap) -> Rect {
     Rect {
         x: 0,
         y: 0,
         width: bitmap.width,
         height: bitmap.height,
-    }
-}
-
-/// Rounded, but only certain results are 0% or 100%.
-fn percent(chance: f32) -> String {
-    match chance * 100.0 {
-        0.0 => "0%".into(),
-        value if value < 1.0 => "<1%".into(),
-        value if value > 99.0 && value < 100.0 => ">99%".into(),
-        value => format!("{value:.0}%"),
     }
 }
 
@@ -433,7 +425,9 @@ pub mod tests {
     fn luck_describes_the_last_fight() {
         let settings = Settings::default();
         let lines = |damage: &[i16], odds: fn(u32) -> Option<Option<Arc<Odds>>>| {
-            LuckPanel::new(&shop(damage), Stage::Shop, &settings, odds, 1.0).map(|p| p.lines())
+            let panel = LuckPanel::new(&shop(damage), Stage::Shop, &settings, odds, 1.0)?;
+            let total = panel.total.map(|t| format!("{}, {}", t.name(), t.detail()));
+            Some((panel.last(), total))
         };
         assert_eq!(lines(&[], |_| None), None);
         assert_eq!(lines(&[-3], |_| None), Some(("Lost by 3".into(), None)));
@@ -441,18 +435,13 @@ pub mod tests {
         let (last, total) = lines(&[-3, 9, 9], sure).unwrap();
         assert_eq!(last, "Won by 9, a 28% chance");
         // 2 wins from 3 fights that promised 0.325 each.
-        assert_eq!(total.as_deref(), Some("+1.0 wins"));
+        let words = "Lucky, 1 more win than expected";
+        assert_eq!(total.as_deref(), Some(words));
         let guess = |_| Some(Some(Arc::new(sample(&["X"]))));
         assert_eq!(
             lines(&[0], guess),
             Some(("Tied, odds were a guess".into(), None))
         );
-    }
-
-    #[test]
-    fn only_certain_results_are_0_or_100_percent() {
-        let texts = [0.0, 0.001, 0.284, 0.999, 1.0].map(percent);
-        assert_eq!(texts, ["0%", "<1%", "28%", ">99%", "100%"]);
     }
 
     /// Writes `target/preview/odds.bmp`.
@@ -461,7 +450,7 @@ pub mod tests {
     fn odds_preview() {
         let painter = Painter::new().unwrap();
         let settings = Settings::default();
-        let mut picture = Picture::new(620, 560);
+        let mut picture = Picture::new(620, 660);
         let mut top = 12;
         let certain = Odds {
             win: 1.0,
@@ -487,11 +476,14 @@ pub mod tests {
             top += bitmap.height + 12;
         }
         let odds = |_| Some(Some(Arc::new(sample(&[]))));
-        let bitmap = LuckPanel::new(&shop(&[-3, 9]), Stage::Shop, &settings, odds, 1.0)
-            .unwrap()
-            .draw(&painter)
-            .unwrap();
-        picture.add(&bitmap, 12, top);
+        for fights in [&[-3, 9][..], &[9, 9, 9], &[-3; 9], &[-3, -3, 9, -3]] {
+            let bitmap = LuckPanel::new(&shop(fights), Stage::Shop, &settings, odds, 1.0)
+                .unwrap()
+                .draw(&painter)
+                .unwrap();
+            picture.add(&bitmap, 12, top);
+            top += bitmap.height + 8;
+        }
         picture.save("odds");
     }
 }

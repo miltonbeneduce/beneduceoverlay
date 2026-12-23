@@ -2,6 +2,7 @@
 
 use crate::game::SeenMinion;
 use bg_state_engine::LiveBgCounterState;
+use serde::{Deserialize, Serialize};
 
 /// Turns on which the Timewarped Tavern opens.
 const TIMEWARPS: [u32; 2] = [6, 9];
@@ -23,7 +24,7 @@ pub struct Buff {
 
 /// Only known once the game has given the player their deity, which happens in lobbies with
 /// Aberrations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Deity {
     pub dbf: u32,
     pub attack: i32,
@@ -44,6 +45,26 @@ pub fn deity(raw: &LiveBgCounterState) -> Option<Deity> {
         attack,
         health,
     })
+}
+
+/// Whether this log line may change the size of a deity.
+pub fn changes_deity(line: &[u8]) -> bool {
+    // Name and number are at the end, and most lines are much longer.
+    let end = &line[line.len().saturating_sub(48)..];
+    end.windows(9)
+        .any(|part| [b"_OLD_GOD_", b"tag=4914 ", b"tag=4915 "].contains(&part.try_into().unwrap()))
+}
+
+/// What such a line changes: whether it is the attack (or else the health), and the new value.
+pub fn deity_change(line: &[u8]) -> Option<(bool, i32)> {
+    let (_, change) = std::str::from_utf8(line).ok()?.rsplit_once(" tag=")?;
+    let (tag, value) = change.trim_end().split_once(" value=")?;
+    let is_attack = match tag {
+        "BACON_OLD_GOD_ATTACK" | "4914" => true,
+        "BACON_OLD_GOD_HEALTH" | "4915" => false,
+        _ => return None,
+    };
+    Some((is_attack, value.parse().ok()?))
 }
 
 /// Everything above its starting value. The rules for what counts follow cinder's.

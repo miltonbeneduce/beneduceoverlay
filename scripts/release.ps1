@@ -40,6 +40,8 @@ foreach ($name in 'beneduce-overlay.exe', 'beneduce-companion.exe') {
     Copy-Item (Join-Path $target "release\$name") $folder
 }
 Copy-Item LICENSE, NOTICE.md, README.md $folder
+# The pictures in the readme.
+Copy-Item docs $folder -Recurse
 
 # The licences of all libraries inside the programs.
 $sources = Get-ChildItem (Join-Path $cargo 'registry\src') -Directory

@@ -64,6 +64,11 @@ impl Ranks {
         self.players.get(&name).copied()
     }
 
+    /// The lowest rating on the public list.
+    pub fn lowest(&self) -> i32 {
+        self.lowest
+    }
+
     /// The leaderboard of a region, for a player with this rating. `folder` keeps a copy.
     pub fn load(folder: &Path, region: &str, rating: i32) -> Result<Self> {
         let agent = crate::store::agent();
@@ -186,6 +191,7 @@ mod tests {
         };
         // The weakest on the list has 10,000.
         let (ranks, requests) = load(4_500);
+        assert_eq!(ranks.lowest(), 10_000);
         assert_eq!((ranks.get("Ann"), requests), (None, 2));
         assert_eq!(load(4_600).1, 0);
         let (ranks, requests) = load(9_000);

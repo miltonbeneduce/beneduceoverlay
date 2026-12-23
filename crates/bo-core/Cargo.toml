@@ -9,7 +9,9 @@ license.workspace = true
 anyhow.workspace = true
 bg-log-watcher.workspace = true
 bg-state-engine.workspace = true
+flate2 = "1.1"
 serde.workspace = true
+serde_json.workspace = true
 toml.workspace = true
 
 [dev-dependencies]

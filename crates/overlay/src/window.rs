@@ -39,7 +39,7 @@ impl Panel {
             CreateWindowExW(
                 WS_EX_LAYERED | through | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 class,
-                w!("BeneduceOverlay panel"),
+                w!("Beneduce Overlay panel"),
                 WS_POPUP,
                 0,
                 0,

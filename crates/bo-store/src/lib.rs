@@ -4,18 +4,26 @@ pub mod import;
 
 use anyhow::{Context, Result, bail};
 use bo_core::{
-    game::{Finished, SeenMinion},
+    game::{Fight, Finished, SeenMinion},
+    table::Deity,
+    totals::Totals,
     tribe::Tribe,
 };
-use bo_data::{cards::base_hero, odds::Odds};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use bo_data::{
+    cards::base_hero,
+    odds::{Luck, Odds},
+};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use std::{
     fs,
     path::{Path, PathBuf},
     time::Duration,
 };
 
-const VERSION: i32 = 1;
+const VERSION: i32 = 2;
+/// Fights can only be tried again in the latest matches, because each takes up to 200 KB.
+const MATCHES_WITH_FIGHTS: u32 = 200;
+/// Version 1.
 const SCHEMA: &str = "
     CREATE TABLE games (
         id INTEGER PRIMARY KEY,
@@ -45,6 +53,29 @@ const SCHEMA: &str = "
     ) WITHOUT ROWID;
     CREATE TABLE imported (log TEXT PRIMARY KEY) WITHOUT ROWID;
 ";
+/// From version 1 to 2. The logs that are still there are read once more, to add what is new.
+const UPGRADE: &str = "
+    ALTER TABLE games ADD COLUMN luck_variance REAL;
+    ALTER TABLE games ADD COLUMN deity TEXT;
+    ALTER TABLE games ADD COLUMN totals TEXT;
+    CREATE TABLE fights (
+        game INTEGER NOT NULL REFERENCES games (id) ON DELETE CASCADE,
+        round INTEGER NOT NULL,
+        data BLOB NOT NULL,
+        PRIMARY KEY (game, round)
+    );
+    UPDATE games SET luck_variance = (
+        SELECT sum(max(win + tie / 4 - (win + tie / 2) * (win + tie / 2), 0))
+        FROM (
+            SELECT game, odds ->> '$.win' AS win, odds ->> '$.tie' AS tie
+            FROM rounds
+            WHERE damage IS NOT NULL AND json_array_length(odds, '$.unsure') = 0
+        )
+        WHERE game = games.id
+    );
+    UPDATE games SET luck = NULL WHERE luck_variance IS NULL;
+    DELETE FROM imported;
+";
 
 /// What the log does not say about a finished match.
 #[derive(Debug, Clone, Default)]
@@ -56,7 +87,7 @@ pub struct Extra {
     pub comp: Option<String>,
     /// Rating before the match.
     pub rating: Option<i32>,
-    pub luck: Option<f32>,
+    pub luck: Option<Luck>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -70,7 +101,10 @@ pub struct Game {
     pub comp: Option<String>,
     pub rating: Option<i32>,
     pub rating_after: Option<i32>,
-    pub luck: Option<f32>,
+    pub luck: Option<Luck>,
+    /// The player's deity at the end, in matches with Aberrations.
+    pub deity: Option<Deity>,
+    pub totals: Option<Totals>,
 }
 
 impl Game {
@@ -110,19 +144,23 @@ impl Store {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let database =
+        let mut database =
             Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
         database.busy_timeout(Duration::from_secs(5))?;
         database.pragma_update(None, "journal_mode", "WAL")?;
         database.pragma_update(None, "synchronous", "NORMAL")?;
         database.pragma_update(None, "foreign_keys", true)?;
-        let version: i32 = database.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        match version {
-            0 => database.execute_batch(&format!(
-                "BEGIN IMMEDIATE; {SCHEMA} PRAGMA user_version = {VERSION}; COMMIT;"
-            ))?,
-            VERSION => {}
-            _ => bail!("the history was written by a newer version of this program"),
+        if version(&database)? != VERSION {
+            // The overlay and the history window may both start with an old file.
+            let change = database.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            match version(&change)? {
+                0 => change.execute_batch(&format!("{SCHEMA} {UPGRADE}"))?,
+                1 => change.execute_batch(UPGRADE)?,
+                VERSION => {}
+                _ => bail!("the history was written by a newer version of this program"),
+            }
+            change.pragma_update(None, "user_version", VERSION)?;
+            change.commit()?;
         }
         Ok(Self(database))
     }
@@ -137,13 +175,17 @@ impl Store {
         let change = self.0.transaction()?;
         let turns = game.rounds.last().map_or(0, |round| round.round);
         change.execute(
-            "INSERT INTO games (key, ended, hero, place, turns, tribes, comp, rating, luck)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            "INSERT INTO games (key, ended, hero, place, turns, tribes, comp, rating, luck,
+                luck_variance, deity, totals)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT (key) DO UPDATE SET
                 tribes = iif(tribes = '[]', excluded.tribes, tribes),
                 comp = coalesce(comp, excluded.comp),
                 rating = coalesce(rating, excluded.rating),
-                luck = coalesce(luck, excluded.luck)",
+                luck = coalesce(luck, excluded.luck),
+                luck_variance = coalesce(luck_variance, excluded.luck_variance),
+                deity = coalesce(deity, excluded.deity),
+                totals = coalesce(totals, excluded.totals)",
             params![
                 game.key,
                 extra.ended,
@@ -153,7 +195,12 @@ impl Store {
                 serde_json::to_string(&extra.tribes)?,
                 extra.comp,
                 extra.rating,
-                extra.luck,
+                extra.luck.map(|luck| luck.wins),
+                extra.luck.map(|luck| luck.variance),
+                game.deity
+                    .map(|deity| serde_json::to_string(&deity))
+                    .transpose()?,
+                serde_json::to_string(&game.totals)?,
             ],
         )?;
         let id: i64 =
@@ -179,7 +226,18 @@ impl Store {
                     odds,
                 ],
             )?;
+            if !round.fight.is_empty() {
+                change.execute(
+                    "INSERT OR IGNORE INTO fights VALUES (?1, ?2, ?3)",
+                    params![id, round.round, round.fight],
+                )?;
+            }
         }
+        change.execute(
+            "DELETE FROM fights WHERE game NOT IN
+                (SELECT id FROM games ORDER BY ended DESC, id DESC LIMIT ?1)",
+            [MATCHES_WITH_FIGHTS],
+        )?;
         change.commit()?;
         Ok(())
     }
@@ -195,7 +253,8 @@ impl Store {
     /// The latest matches, newest first.
     pub fn games(&self, limit: u32) -> Result<Vec<Game>> {
         let mut query = self.0.prepare(
-            "SELECT id, ended, hero, place, turns, tribes, comp, rating, rating_after, luck
+            "SELECT id, ended, hero, place, turns, tribes, comp, rating, rating_after, luck,
+                luck_variance, deity, totals
              FROM games ORDER BY ended DESC, id DESC LIMIT ?1",
         )?;
         let games = query.query_map([limit], game)?;
@@ -241,12 +300,23 @@ impl Store {
                 opponent_tier: row.get(4)?,
                 board: json(row, 5)?,
                 opposing: json(row, 6)?,
-                odds: row
-                    .get::<_, Option<String>>(7)?
-                    .and_then(|text| serde_json::from_str(&text).ok()),
+                odds: optional(row, 7)?,
             })
         })?;
         Ok(rounds.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// A fight to simulate again. `None` if it was not kept.
+    pub fn fight(&self, game: i64, round: u32) -> Result<Option<Fight>> {
+        let packed: Option<Vec<u8>> = self
+            .0
+            .query_row(
+                "SELECT data FROM fights WHERE game = ?1 AND round = ?2",
+                params![game, round],
+                |row| row.get(0),
+            )
+            .optional()?;
+        packed.map(|packed| Fight::unpack(&packed)).transpose()
     }
 
     /// Averages for each hero, most played first. Skins count as the hero they belong to.
@@ -312,6 +382,10 @@ impl Store {
     }
 }
 
+fn version(database: &Connection) -> rusqlite::Result<i32> {
+    database.pragma_query_value(None, "user_version", |row| row.get(0))
+}
+
 fn json<T: serde::de::DeserializeOwned>(row: &Row, index: usize) -> rusqlite::Result<T> {
     let text: String = row.get(index)?;
     serde_json::from_str(&text).map_err(|error| {
@@ -321,6 +395,15 @@ fn json<T: serde::de::DeserializeOwned>(row: &Row, index: usize) -> rusqlite::Re
             Box::new(error),
         )
     })
+}
+
+/// `None` also for what an earlier version wrote differently.
+fn optional<T: serde::de::DeserializeOwned>(
+    row: &Row,
+    index: usize,
+) -> rusqlite::Result<Option<T>> {
+    let text: Option<String> = row.get(index)?;
+    Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
 }
 
 fn game(row: &Row) -> rusqlite::Result<Game> {
@@ -334,7 +417,12 @@ fn game(row: &Row) -> rusqlite::Result<Game> {
         comp: row.get(6)?,
         rating: row.get(7)?,
         rating_after: row.get(8)?,
-        luck: row.get(9)?,
+        luck: match (row.get(9)?, row.get(10)?) {
+            (Some(wins), Some(variance)) => Some(Luck { wins, variance }),
+            _ => None,
+        },
+        deity: optional(row, 11)?,
+        totals: optional(row, 12)?,
     })
 }
 
@@ -362,8 +450,30 @@ mod tests {
                 opponent_tier: Some(2),
                 board: vec![minion.clone()],
                 opposing: vec![minion.clone(), minion],
+                fight: Vec::new(),
             }],
+            deity: None,
+            totals: Totals::default(),
         }
+    }
+
+    const LUCK: Luck = Luck {
+        wins: -0.25,
+        variance: 0.1875,
+    };
+    const DEITY: Deity = Deity {
+        dbf: 130_610,
+        attack: 1049,
+        health: 916,
+    };
+
+    fn fight() -> Fight {
+        let fight = serde_json::json!({
+            "round": 1, "clock": "", "expected_opponent_seat": null,
+            "observed_opponent_seat": null, "observed_opponent_hero": null,
+            "observed_ghost": null, "friendly": [], "opposing": []
+        });
+        Fight(serde_json::from_value(fight).unwrap())
     }
 
     fn at(time: &str) -> Extra {
@@ -392,11 +502,16 @@ mod tests {
                 tribes: vec![Tribe::Demon, Tribe::Undead],
                 comp: Some("demon_test".into()),
                 rating: Some(4500),
-                luck: Some(-0.25),
+                luck: Some(LUCK),
                 ..at("22 20:05")
             };
+            let mut live_game = Finished {
+                deity: Some(DEITY),
+                ..finished("1", "OTHER", 8)
+            };
+            live_game.rounds[0].fight = fight().pack().unwrap();
             store
-                .add(&finished("1", "OTHER", 8), &live, |_| Some(odds.clone()))
+                .add(&live_game, &live, |_| Some(odds.clone()))
                 .unwrap();
             store.set_rating_after("1", 4568).unwrap();
             store.mark_imported("a").unwrap();
@@ -408,9 +523,12 @@ mod tests {
         assert_eq!((game.place, game.hero.as_str()), (2, "HERO_A"));
         assert_eq!(game.tribes, [Tribe::Demon, Tribe::Undead]);
         assert_eq!(game.rating_change(), Some(68));
-        assert_eq!(game.luck, Some(-0.25));
+        assert_eq!((game.luck, game.deity), (Some(LUCK), Some(DEITY)));
         let rounds = store.rounds(game.id).unwrap();
         assert_eq!((rounds.len(), rounds[0].opposing.len()), (1, 2));
+        assert!(store.fight(game.id, 1).unwrap().is_some());
+        assert!(store.fight(game.id, 2).unwrap().is_none());
+        assert_eq!(game.totals, Some(Totals::default()));
         assert_eq!(rounds[0].odds.as_ref(), Some(&odds));
         assert!(store.was_imported("a").unwrap() && !store.was_imported("b").unwrap());
     }
@@ -436,6 +554,24 @@ mod tests {
     }
 
     #[test]
+    fn only_the_latest_matches_keep_their_fights() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&folder.path().join("history.db")).unwrap();
+        let packed = fight().pack().unwrap();
+        for number in 0..MATCHES_WITH_FIGHTS + 2 {
+            let mut game = finished(&number.to_string(), "HERO_A", 1);
+            game.rounds[0].fight = packed.clone();
+            let time = format!("22 {:02}:{:02}", number / 60, number % 60);
+            store.add(&game, &at(&time), |_| None).unwrap();
+        }
+        let games = store.games(u32::MAX).unwrap();
+        let kept = |game: &Game| store.fight(game.id, 1).unwrap().is_some();
+        let (latest, older) = games.split_at(MATCHES_WITH_FIGHTS as usize);
+        assert!(latest.iter().all(kept));
+        assert_eq!((older.len(), older.iter().any(kept)), (2, false));
+    }
+
+    #[test]
     fn averages_join_skins() {
         let folder = tempfile::tempdir().unwrap();
         let mut store = Store::open(&folder.path().join("history.db")).unwrap();
@@ -455,6 +591,36 @@ mod tests {
         );
         assert_eq!(heroes[1].name, "HERO_C");
         assert_eq!(store.comps().unwrap(), []);
+    }
+
+    #[test]
+    fn a_history_of_version_1_is_kept_and_read_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("history.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(&format!(
+            r#"{SCHEMA} PRAGMA user_version = 1;
+            INSERT INTO imported VALUES ('log');
+            INSERT INTO games (id, key, ended, hero, place, turns, tribes, luck) VALUES
+                (1, 'a', '2026-12-22 20:00:00', 'HERO_A', 1, 3, '[]', -0.25),
+                (2, 'b', '2026-12-22 19:00:00', 'HERO_A', 1, 3, '[]', 0);
+            INSERT INTO rounds VALUES
+                (1, 1, -3, NULL, 1, 1, '[]', '[]', '{{"win":0.25,"tie":0.0,"unsure":[]}}'),
+                (1, 2, 5, NULL, 1, 1, '[]', '[]', '{{"win":1,"tie":0,"unsure":[]}}'),
+                (1, 3, 5, NULL, 1, 1, '[]', '[]', '{{"win":0.5,"tie":0,"unsure":["X"]}}'),
+                (1, 4, 5, NULL, 1, 1, '[]', '[]', NULL),
+                (2, 1, 5, NULL, 1, 1, '[]', '[]', '{{"win":0.5,"tie":0,"unsure":["X"]}}');"#
+        ))
+        .unwrap();
+        drop(old);
+        for _ in 0..2 {
+            let store = Store::open(&path).unwrap();
+            let games = store.games(10).unwrap();
+            assert_eq!((games[0].luck, games[0].deity), (Some(LUCK), None));
+            // Only guesses.
+            assert_eq!(games[1].luck, None);
+            assert!(!store.was_imported("log").unwrap());
+        }
     }
 
     #[test]

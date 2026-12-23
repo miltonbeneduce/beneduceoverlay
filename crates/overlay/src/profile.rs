@@ -1,6 +1,7 @@
 //! The player's rating and the names in the lobby, read from the game's memory if that is allowed,
 //! and the public leaderboard those names are looked up in.
 
+use crate::ratings::Lobby;
 use bo_core::game::{MatchView, Stage};
 use bo_data::{
     ranks::{Rank, Ranks},
@@ -151,6 +152,23 @@ impl Profile {
         }
         let (_, name) = known.names.iter().find(|(other, _)| *other == seat)?;
         lock(&self.ranks).as_ref()?.get(name)
+    }
+
+    /// Everyone in this match with their rank, once names and leaderboard are known.
+    pub fn lobby(&self, view: &MatchView) -> Option<Lobby> {
+        let known = lock(&self.known);
+        if known.lobby != view.id {
+            return None;
+        }
+        let ranks = lock(&self.ranks);
+        let ranks = ranks.as_ref()?;
+        let names = known.names.iter();
+        Some(Lobby {
+            players: names
+                .map(|(seat, name)| (*seat, name.clone(), ranks.get(name)))
+                .collect(),
+            lowest: ranks.lowest(),
+        })
     }
 }
 

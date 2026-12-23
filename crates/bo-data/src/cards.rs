@@ -83,14 +83,14 @@ impl Cards {
     /// What Bob can sell on this tier, sorted by type. `lobby` is empty while the types are unknown.
     pub fn shop(&self, tier: u8, spells: bool, lobby: &[Tribe]) -> Vec<&Card> {
         let of_tier = |card: &&Card| card.in_pool && card.tier == Some(tier);
-        sorted(self.for_sale(lobby).filter(of_tier), spells)
+        sorted(self.for_sale(lobby).filter(of_tier), spells, lobby)
     }
 
     /// What the first or the second Timewarped Tavern can sell, sorted by type.
     pub fn timewarps(&self, second: bool, spells: bool, lobby: &[Tribe]) -> Vec<&Card> {
         let tier = if second { 5 } else { 3 };
         let of_tier = |card: &&Card| card.timewarp && card.tier == Some(tier);
-        sorted(self.for_sale(lobby).filter(of_tier), spells)
+        sorted(self.for_sale(lobby).filter(of_tier), spells, lobby)
     }
 
     fn for_sale<'a, 'b>(
@@ -159,12 +159,25 @@ impl Card {
             || self.tribes.is_empty()
             || self.tribes.iter().any(|tribe| lobby.contains(tribe))
     }
+
+    /// The type it is listed under: the first of its own that is in the lobby.
+    pub fn group(&self, lobby: &[Tribe]) -> Option<Tribe> {
+        let mut own = self.tribes.iter().copied();
+        own.find(|tribe| lobby.is_empty() || lobby.contains(tribe))
+    }
 }
 
 /// Minions or spells by type, those without one last.
-fn sorted<'a>(cards: impl Iterator<Item = &'a Card>, spells: bool) -> Vec<&'a Card> {
+fn sorted<'a>(
+    cards: impl Iterator<Item = &'a Card>,
+    spells: bool,
+    lobby: &[Tribe],
+) -> Vec<&'a Card> {
     let mut list: Vec<_> = cards.filter(|card| card.spell == spells).collect();
-    list.sort_by_key(|card| (card.tribes.is_empty(), &card.tribes, &card.name));
+    list.sort_by_key(|card| {
+        let group = card.group(lobby);
+        (group.is_none(), group, card.tribes.len(), &card.name)
+    });
     list
 }
 
@@ -422,6 +435,51 @@ pub(crate) mod tests {
         assert_eq!(ids(cards.search("tabby", &[])), ["BEAST"]);
         assert!(cards.search(" ", &[]).is_empty());
         assert_eq!(cards.by_dbf(5).unwrap().id, "WARP");
+    }
+
+    #[test]
+    fn cards_of_two_types_are_listed_under_one_of_the_lobby() {
+        let minion = |id: &str, races: &str| {
+            format!(
+                r#"{{"id":"{id}","dbfId":{},"name":"{id}","type":"MINION","techLevel":1,
+                "isBattlegroundsPoolMinion":true,"races":[{races}]}}"#,
+                id.bytes().map(u32::from).sum::<u32>()
+            )
+        };
+        let list = [
+            minion("A", ""),
+            minion("B", r#""BEAST","UNDEAD""#),
+            minion("C", r#""BEAST""#),
+            minion("D", r#""NAGA""#),
+            minion("E", r#""UNDEAD""#),
+        ];
+        let cards = Cards::split(parse(format!("[{}]", list.join(",")).as_bytes()).unwrap()).0;
+        let order = |lobby: &[Tribe]| {
+            let list = cards.shop(1, false, lobby);
+            let ids = list.iter().map(|card| card.id.as_str()).collect::<String>();
+            (
+                ids,
+                list.iter()
+                    .map(|card| card.group(lobby))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let (beast, naga, undead) = (Tribe::Beast, Tribe::Naga, Tribe::Undead);
+        assert_eq!(
+            order(&[]),
+            (
+                "CBDEA".into(),
+                vec![Some(beast), Some(beast), Some(naga), Some(undead), None]
+            )
+        );
+        // Without Beasts, B can only be there as an Undead.
+        assert_eq!(
+            order(&[naga, undead]),
+            (
+                "DEBA".into(),
+                vec![Some(naga), Some(undead), Some(undead), None]
+            )
+        );
     }
 
     #[test]

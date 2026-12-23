@@ -1,23 +1,31 @@
 //! Loads pictures of cards in the background and keeps only what is on screen.
 
-use crate::canvas::Art;
-use anyhow::Result;
+use crate::canvas::{Art, Bitmap};
+use anyhow::{Context, Result};
 use bo_data::store::{PICTURE_AREA, Store};
 use std::{
     collections::HashMap,
+    path::Path,
     sync::{
         Arc, Mutex, PoisonError,
         mpsc::{Receiver, Sender, channel},
     },
     thread,
 };
-use windows::Win32::{
-    Graphics::Imaging::{
-        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
-        WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
-        WICDecodeMetadataCacheOnDemand, WICRect,
+use windows::{
+    Win32::{
+        Foundation::GENERIC_WRITE,
+        Graphics::Imaging::{
+            CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA,
+            GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory, WICBitmapDitherTypeNone,
+            WICBitmapEncoderNoCache, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
+            WICDecodeMetadataCacheOnDemand, WICRect,
+        },
+        System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+        },
     },
-    System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
+    core::HSTRING,
 };
 
 /// Height of a card divided by its width, without the empty border around it.
@@ -85,11 +93,7 @@ fn work(
     ready: &Ready,
     wake: impl Fn(),
 ) -> Result<()> {
-    // SAFETY: COM stays initialised for this thread, which outlives the factory.
-    let factory: IWICImagingFactory = unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-        CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?
-    };
+    let factory = factory()?;
     let mut next = requests.recv().ok();
     while let Some(wanted) = next.take() {
         for key in wanted {
@@ -116,6 +120,60 @@ fn work(
         if next.is_none() {
             next = requests.recv().ok();
         }
+    }
+    Ok(())
+}
+
+fn factory() -> Result<IWICImagingFactory> {
+    // SAFETY: COM stays initialised for this thread, which outlives the factory. Doing it twice on
+    // a thread is allowed.
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        Ok(CoCreateInstance(
+            &CLSID_WICImagingFactory,
+            None,
+            CLSCTX_INPROC_SERVER,
+        )?)
+    }
+}
+
+/// The pictures of these cards, loaded right now. `None` for each that cannot be loaded.
+pub fn load_all<'a>(
+    store: &Store,
+    cards: impl IntoIterator<Item = &'a str>,
+    width: u32,
+) -> Result<Vec<Option<Art>>> {
+    let factory = factory()?;
+    let load = |card| {
+        let art = store
+            .picture(card)
+            .and_then(|file| decode(&factory, &file, width));
+        art.inspect_err(|error| eprintln!("no picture for {card}: {error:#}"))
+            .ok()
+    };
+    Ok(cards.into_iter().map(load).collect())
+}
+
+/// Writes an opaque bitmap to a PNG file.
+pub fn save(bitmap: &Bitmap, file: &Path) -> Result<()> {
+    let factory = factory()?;
+    let (width, height) = (bitmap.width as u32, bitmap.height as u32);
+    // SAFETY: the pixels match the given size, and every object outlives its use.
+    unsafe {
+        let stream = factory.CreateStream()?;
+        stream.InitializeFromFilename(&HSTRING::from(file.as_os_str()), GENERIC_WRITE.0)?;
+        let encoder = factory.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let mut frame = None;
+        encoder.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+        let frame = frame.context("no frame")?;
+        frame.Initialize(None)?;
+        frame.SetSize(width, height)?;
+        let mut format = GUID_WICPixelFormat32bppBGRA;
+        frame.SetPixelFormat(&mut format)?;
+        frame.WritePixels(height, width * 4, bitmap.pixels())?;
+        frame.Commit()?;
+        encoder.Commit()?;
     }
     Ok(())
 }
@@ -168,10 +226,6 @@ fn decode(factory: &IWICImagingFactory, file: &[u8], width: u32) -> Result<Art> 
 
 #[cfg(test)]
 pub fn load(store: &Store, card: &str, width: u32) -> Arc<Art> {
-    // SAFETY: initialising COM twice on a thread is allowed.
-    let factory: IWICImagingFactory = unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap()
-    };
-    Arc::new(decode(&factory, &store.picture(card).unwrap(), width).unwrap())
+    let mut art = load_all(store, [card], width).unwrap();
+    Arc::new(art.remove(0).unwrap())
 }
