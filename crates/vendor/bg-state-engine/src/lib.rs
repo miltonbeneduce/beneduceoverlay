@@ -138,6 +138,14 @@ pub struct CombatSetup {
     /// Power entity whose trigger block contains the first minion attack.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_attack_wingmen_source: Option<u32>,
+    /// Local change: how many minions from the left had their turn to attack before this fight, on
+    /// the friendly and the opposing side. In Duos a board keeps its order when it fights again.
+    #[serde(default, skip_serializing_if = "has_no_attacks")]
+    pub attacked: [u8; 2],
+}
+
+fn has_no_attacks(attacked: &[u8; 2]) -> bool {
+    *attacked == [0; 2]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -645,6 +653,11 @@ pub struct Tracker {
     combat_heroes: Option<[u32; 2]>,
     hero_strike: Option<HeroStrike>,
     combat_starts: Vec<(u32, u8, Arc<CombatStart>)>,
+    /// Local change: who fought in each seat on the boards in `combat_starts`.
+    start_fighters: Vec<(u8, u8)>,
+    /// Local change: the last attacker of each seat and everything left of it, with the round and
+    /// who was fighting in that seat.
+    attacked: HashMap<u8, (u32, u8, Vec<u32>)>,
     awaiting_combat_start: Option<u32>,
     combat_hero_attacked: bool,
     combat_lookahead: CombatLookahead,
@@ -1841,12 +1854,18 @@ impl Tracker {
             }
             Event::Tag { entity, tag, value } => {
                 let changed = entity.is_some();
+                let named = matches!(entity, Some(Reference::Name(_)));
                 let id = match entity {
                     Some(entity) => {
                         self.initial_entity = None;
                         self.resolve(entity)
                     }
                     None => self.initial_entity,
+                };
+                let id = if named && tag == "BACON_CURRENT_COMBAT_PLAYER_ID" {
+                    self.duos_player(id)
+                } else {
+                    id
                 };
                 let pending_inactive =
                     self.combat_lookahead.pending_reveal.is_some_and(|pending| {
@@ -1902,9 +1921,9 @@ impl Tracker {
                                 self.combat_lookahead.anim_minion_attacks.saturating_add(1);
                         }
                         self.combat_lookahead.active_summons.clear();
-                        if let Some(change) =
-                            self.record_combat_attack(clock, source, target, outer)
-                        {
+                        let change = self.record_combat_attack(clock, source, target, outer);
+                        self.remember_attacker(source);
+                        if let Some(change) = change {
                             return change;
                         }
                     } else if kind == "TRIGGER" {
@@ -2241,6 +2260,19 @@ impl Tracker {
             visual_phase: self.visual_phase,
             game_seed: self.game_seed,
         })
+    }
+
+    /// Local change: Duos names the opponent's side after whoever fights there, which the log does
+    /// not introduce. There is only one player besides the local one.
+    fn duos_player(&self, named: Option<u32>) -> Option<u32> {
+        let is_player = |id: &u32| self.seats.values().any(|player| player == id);
+        if !self.mode.contains("DUO") || named.as_ref().is_some_and(is_player) {
+            return named;
+        }
+        let local = self.local_seat()?;
+        let mut others = self.seats.iter().filter(|&(&seat, _)| seat != local);
+        let (_, &other) = others.next()?;
+        others.next().is_none().then_some(other)
     }
 
     fn resolve(&mut self, entity: Reference<'_>) -> Option<u32> {
@@ -3112,13 +3144,16 @@ impl Tracker {
         if (need_primary || (can_open_wave && is_duos))
             && let Some((friendly_seat, opposing_seat)) = self.resolve_combat_seats(source, target)
         {
+            // Local change: both partners fight in one seat, so waves differ by the real fighters.
+            let friendly_fighter = self.duos_fighter(friendly_seat);
+            let opposing_fighter = self.duos_fighter(opposing_seat);
             let need_duos_wave = can_open_wave
                 && is_duos
                 && (!self.duos_fights.iter().any(|wave| wave.round == round) || attacking_minion)
                 && self.duos_fights.iter().all(|wave| {
                     !(wave.round == round
-                        && wave.friendly_seat == friendly_seat
-                        && wave.opposing_seat == opposing_seat)
+                        && wave.friendly_seat == friendly_fighter
+                        && wave.opposing_seat == opposing_fighter)
                 });
             let opening_round_wave = self.duos_fights.iter().all(|wave| wave.round != round)
                 && self.fights.last().is_none_or(|fight| fight.round != round);
@@ -3149,7 +3184,17 @@ impl Tracker {
                                         snapshot.opposing.seat == opposing_seat
                                     })
                             })
-                            .map(|(_, _, start)| start);
+                            .map(|(_, _, start)| start)
+                            // Local change: a partner may step in before the first attack.
+                            .filter(|_| {
+                                !is_duos
+                                    || [
+                                        (friendly_seat, friendly_fighter),
+                                        (opposing_seat, opposing_fighter),
+                                    ]
+                                    .iter()
+                                    .all(|fighter| self.start_fighters.contains(fighter))
+                            });
                         self.awaiting_combat_start = None;
                     }
                     if need_duos_wave {
@@ -3165,11 +3210,14 @@ impl Tracker {
                         self.duos_fights.push(DuosCombat {
                             round,
                             wave,
-                            friendly_seat,
-                            opposing_seat,
-                            friendly_is_teammate: local.is_some_and(|seat| seat != friendly_seat),
+                            friendly_seat: friendly_fighter,
+                            opposing_seat: opposing_fighter,
+                            friendly_is_teammate: local
+                                .is_some_and(|seat| seat != friendly_fighter),
                             combat: combat.clone(),
                         });
+                        // Local change: the last fighters decide the round.
+                        self.combat_heroes = heroes;
                     }
                     if need_primary {
                         self.fights.push(combat);
@@ -3184,6 +3232,44 @@ impl Tracker {
         }
         self.observe_hero_strike(source, target);
         None
+    }
+
+    /// Local change: in Duos a board that fights again goes on where it stopped attacking.
+    fn remember_attacker(&mut self, source: Option<u32>) {
+        let attacker = source.and_then(|id| self.entities.get(&id));
+        let attacker = attacker.filter(|entity| entity.is_minion);
+        // Attacks out of turn do not change the order.
+        if !self.mode.contains("DUO") || self.matching_immediate_trigger(source).is_some() {
+            return;
+        }
+        if let Some((seat, id)) = attacker.and_then(|entity| entity.seat).zip(source) {
+            let board = self.board(seat).into_iter().map(|minion| minion.entity_id);
+            let mut left: Vec<u32> = board.take_while(|&other| other != id).collect();
+            left.push(id);
+            let known = (self.round(), self.duos_fighter(seat), left);
+            self.attacked.insert(seat, known);
+        }
+    }
+
+    /// Local change: how many minions of this board had their turn earlier in this round.
+    fn attacked_before(&self, seat: u8, board: &[Minion]) -> u8 {
+        let known = self.attacked.get(&seat).filter(|(round, fighter, _)| {
+            (*round, *fighter) == (self.round(), self.duos_fighter(seat))
+        });
+        let last = known.and_then(|(.., left)| {
+            board
+                .iter()
+                .rposition(|minion| left.contains(&minion.entity_id))
+        });
+        // After the last one it is the turn of the first again.
+        let count = last.map_or(0, |last| (last + 1) % board.len());
+        u8::try_from(count).unwrap_or(0)
+    }
+
+    /// Local change: who really fights in this seat, which may be the partner.
+    fn duos_fighter(&self, seat: u8) -> u8 {
+        let player = self.seats.get(&seat).and_then(|id| self.entities.get(id));
+        player.and_then(|player| player.combat_seat).unwrap_or(seat)
     }
 
     fn capture_fight_for_seats(
@@ -3232,7 +3318,12 @@ impl Tracker {
             _ if is_kel_thuzad => Some(true),
             other => other,
         };
+        let (friendly, opposing) = (self.board(friendly_seat), self.board(opposing_seat));
         let setup = CombatSetup {
+            attacked: [
+                self.attacked_before(friendly_seat, &friendly),
+                self.attacked_before(opposing_seat, &opposing),
+            ],
             hs_build: self.hs_build,
             friendly: self.fighter_for_seat(friendly_seat, friendly_hero, true),
             opposing: self.fighter_for_seat(opposing_seat, opposing_hero, false),
@@ -3257,8 +3348,8 @@ impl Tracker {
                     .or_else(|| opposing_player.and_then(|player| player.combat_seat)),
                 observed_opponent_hero: opposing_hero.and_then(|hero| hero.card.clone()),
                 observed_ghost,
-                friendly: self.board(friendly_seat),
-                opposing: self.board(opposing_seat),
+                friendly,
+                opposing,
                 setup,
                 observed_damage: None,
                 start: None,
@@ -3596,9 +3687,22 @@ impl Tracker {
         snapshot
     }
 
+    /// Local change: the heroes in front, after a partner without minions may have stepped in.
+    fn duos_heroes(&self) -> Option<[u32; 2]> {
+        let (friendly_seat, opposing_seat) = self.resolve_combat_seats(None, None)?;
+        let (friendly, _) = self.hero_with_id(friendly_seat)?;
+        let (opposing, _) = self.combat_proxy_hero(opposing_seat, self.round())?;
+        Some([friendly, opposing])
+    }
+
     fn observe_hero_strike(&mut self, source: Option<u32>, target: Option<u32>) {
         if self.mode.contains("DUO")
-            || self.hero_strike.is_some()
+            && let Some(heroes) = self.duos_heroes()
+            && source.is_some_and(|id| heroes.contains(&id))
+        {
+            self.combat_heroes = Some(heroes);
+        }
+        if self.hero_strike.is_some()
             || self
                 .fights
                 .last()
@@ -3656,6 +3760,8 @@ impl Tracker {
         let Some((default_friendly, opposing_seat)) = self.resolve_combat_seats(None, None) else {
             return;
         };
+        let seats = self.seats.keys();
+        self.start_fighters = seats.map(|&seat| (seat, self.duos_fighter(seat))).collect();
         let mut friendly_candidates = vec![default_friendly];
         if let Some(local) = self.local_seat() {
             if !friendly_candidates.contains(&local) {
@@ -3857,8 +3963,7 @@ impl Tracker {
         self.finalize_pending_combat_reveal();
         let _ = self.backfill_combat_for_round(round);
         if let Some(fight) = self.fights.last_mut().filter(|fight| fight.round == round) {
-            if !self.mode.contains("DUO")
-                && !self.combat_hero_attacked
+            if !self.combat_hero_attacked
                 && self.combat_heroes.is_some()
                 && fight.observed_damage.is_none()
             {

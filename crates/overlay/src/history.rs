@@ -2,7 +2,7 @@
 
 use bg_log_watcher::discover_logs;
 use bo_core::{
-    game::{MatchView, Stage},
+    game::{FightId, MatchView, Stage},
     tribe::Tribe,
 };
 use bo_data::{cards::base_hero, odds::Odds, store::Data};
@@ -33,10 +33,13 @@ pub struct History {
     saved: Option<u64>,
     /// Match and rating when it began.
     before: Option<(u64, i32)>,
-    /// Key and rating before the match whose new rating is still missing.
-    unsettled: Option<(String, i32)>,
+    /// Key, mode and rating before the match whose new rating is still missing.
+    unsettled: Option<(String, bool, i32)>,
     session: Arc<Vec<Game>>,
-    heroes: Arc<Vec<Average>>,
+    /// Whether the newest match was a Duos match.
+    duos: bool,
+    /// In Solo and in Duos.
+    heroes: [Vec<Average>; 2],
 }
 
 impl History {
@@ -56,7 +59,8 @@ impl History {
             before: None,
             unsettled: None,
             session: Arc::default(),
-            heroes: Arc::default(),
+            duos: false,
+            heroes: Default::default(),
         };
         (history, problem)
     }
@@ -84,8 +88,8 @@ impl History {
         });
     }
 
-    /// Saves the match once the player has seen its end. `rating` is the latest one known, and
-    /// `settling` says whether it may still change.
+    /// Saves the match once the player has seen its end. `rating` gives the latest one known in Solo
+    /// or Duos, and `settling` says whether it may still change.
     #[allow(clippy::too_many_arguments)]
     pub fn follow(
         &mut self,
@@ -94,15 +98,16 @@ impl History {
         now: &str,
         lobby: &[Tribe],
         data: &Data,
-        odds: impl Fn(u32) -> Option<Odds>,
-        rating: Option<i32>,
+        odds: impl Fn(FightId) -> Option<Odds>,
+        rating: impl Fn(bool) -> Option<i32>,
         settling: bool,
     ) {
         let Some(store) = &mut self.store else {
             return;
         };
         let playing = matches!(stage, Stage::HeroPick | Stage::Shop | Stage::Combat);
-        if let (Some(rating), Some((key, before))) = (rating, &self.unsettled)
+        if let Some((key, duos, before)) = &self.unsettled
+            && let Some(rating) = rating(*duos)
             && (rating != *before || !settling || playing)
         {
             report(store.set_rating_after(key, rating));
@@ -112,7 +117,7 @@ impl History {
         if playing
             && view.finished.is_none()
             && self.before.is_none_or(|(id, _)| id != view.id)
-            && let Some(rating) = rating
+            && let Some(rating) = rating(view.duos)
         {
             self.before = Some((view.id, rating));
         }
@@ -132,7 +137,7 @@ impl History {
                 ..summary(finished, data, &odds)
             };
             report(store.add(finished, &extra, odds));
-            self.unsettled = before.map(|before| (finished.key.clone(), before));
+            self.unsettled = before.map(|before| (finished.key.clone(), finished.duos, before));
             self.changed.store(true, Ordering::Relaxed);
         }
     }
@@ -144,11 +149,12 @@ impl History {
         {
             let loaded = store
                 .session(now, SESSION_HOURS)
-                .and_then(|games| Ok((games, store.heroes()?)));
+                .and_then(|games| Ok((games, store.games(1)?, both(store)?)));
             match loaded {
-                Ok((games, heroes)) => {
+                Ok((games, newest, heroes)) => {
                     self.session = Arc::new(games);
-                    self.heroes = Arc::new(heroes);
+                    self.duos = newest.first().is_some_and(|game| game.duos);
+                    self.heroes = heroes;
                 }
                 Err(error) => eprintln!("the history cannot be read: {error:#}"),
             }
@@ -156,11 +162,22 @@ impl History {
         self.session.clone()
     }
 
-    /// The player's own games with this hero.
-    pub fn hero(&self, id: &str) -> Option<&Average> {
-        let hero = base_hero(id);
-        self.heroes.iter().find(|average| average.name == hero)
+    /// Whether the player's newest match was a Duos match.
+    pub fn duos(&self) -> bool {
+        self.duos
     }
+
+    /// The player's own games with this hero in Solo or Duos.
+    pub fn hero(&self, id: &str, duos: bool) -> Option<&Average> {
+        let hero = base_hero(id);
+        self.heroes[usize::from(duos)]
+            .iter()
+            .find(|average| average.name == hero)
+    }
+}
+
+fn both(store: &Store) -> anyhow::Result<[Vec<Average>; 2]> {
+    Ok([store.heroes(false)?, store.heroes(true)?])
 }
 
 fn report(result: anyhow::Result<()>) {

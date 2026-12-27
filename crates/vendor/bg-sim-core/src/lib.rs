@@ -2407,6 +2407,9 @@ pub struct Warband {
     pub deity: Option<Deity>,
     #[serde(default)]
     pub effects: CombatEffects,
+    /// Local change: how many minions from the left already had their turn to attack.
+    #[serde(default)]
+    pub attacked: u8,
 }
 
 #[derive(Clone, Debug, Deserialize)]

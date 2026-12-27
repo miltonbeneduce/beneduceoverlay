@@ -43,7 +43,8 @@ impl Stats {
                 }
                 *shared.lock().unwrap_or_else(PoisonError::into_inner) = Loaded {
                     problem: errors.first().map(|_| {
-                        if data.heroes.is_empty() || data.comps.is_empty() {
+                        let parts = [&data.heroes, &data.duos_heroes];
+                        if parts.iter().any(|part| part.is_empty()) || data.comps.is_empty() {
                             "Some statistics could not be downloaded.".to_owned()
                         } else {
                             "Statistics could not be updated. Using the last ones.".to_owned()

@@ -917,12 +917,21 @@ impl Unit {
 
         let mut dr_ids = [0_u16; MAX_UNIT_DEATHRATTLES];
         let mut dr_len = 0_u8;
+        // Local change: Y'Shaarj may already be on the board in Duos. It is a Deity, so its
+        // Deathrattle must not bring back itself.
+        let mut yshaarj = None;
         for effect in minion
             .deathrattle
             .iter()
             .chain(&minion.extra_deathrattles)
             .take(MAX_UNIT_DEATHRATTLES)
         {
+            if let Some(crate::FriendlyDeathrattle::SummonDeadAberrations { count }) =
+                effect.friendly_effect
+            {
+                yshaarj = Some((DeityKind::YShaarj, count.get() > 2));
+                continue;
+            }
             dr_ids[usize::from(dr_len)] = Spawn::register(effect, spawns)?.get() as u16;
             dr_len += 1;
         }
@@ -952,7 +961,7 @@ impl Unit {
             base_attack: minion.base_attack.unwrap_or(minion.attack),
             base_health: minion.base_health.unwrap_or(minion.health),
             base_flags: initial_flags,
-            base_dr: if minion.deathrattle.is_some() {
+            base_dr: if minion.deathrattle.is_some() && yshaarj.is_none() {
                 dr_ids[0]
             } else {
                 0
@@ -1048,6 +1057,7 @@ impl Unit {
             u8::from(flags & Keyword::DivineShield.bit() != 0)
         };
         unit.set_shield_hits(hits);
+        unit.set_deity(yshaarj);
         unit.set_bit(ubits::GOLDEN, minion.golden);
         unit.set_bit(
             ubits::SHIELD_AT_6_ATTACK,

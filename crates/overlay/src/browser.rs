@@ -290,6 +290,7 @@ impl Browser {
         settings: &Settings,
         cards: &Cards,
         lobby: &[Tribe],
+        duos: bool,
         (open, page): (&Open, usize),
         typing: bool,
         scale: f32,
@@ -299,9 +300,9 @@ impl Browser {
             return None;
         }
         let found = match open {
-            Open::Tier { tier, spells } => cards.shop(*tier, *spells, lobby),
-            Open::Timewarp { second, spells } => cards.timewarps(*second, *spells, lobby),
-            Open::Search(text) => cards.search(text, lobby),
+            Open::Tier { tier, spells } => cards.shop(*tier, *spells, lobby, duos),
+            Open::Timewarp { second, spells } => cards.timewarps(*second, *spells, lobby, duos),
+            Open::Search(text) => cards.search(text, lobby, duos),
         };
         let rows = ((room as f32 / scale - HEAD - FOOT) / ROW).max(1.0) as usize;
         let per_page = rows * COLUMNS;
@@ -631,6 +632,7 @@ pub mod tests {
                 &settings,
                 &cards,
                 &[],
+                false,
                 (open, page),
                 false,
                 1.0,
@@ -669,6 +671,7 @@ pub mod tests {
                 &settings,
                 &cards,
                 &[],
+                false,
                 (&FIRST, 0),
                 false,
                 1.0,

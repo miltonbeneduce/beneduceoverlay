@@ -3,7 +3,7 @@
 use crate::canvas::{BORDER, Bitmap, Color, MUTED, Painter, TEXT, Text};
 use anyhow::Result;
 use bo_core::{
-    game::{MatchView, Stage},
+    game::{MatchView, Stage, is_top, places},
     layout::{HERO_PITCH, Rect},
     settings::Settings,
     tribe::Tribe,
@@ -23,6 +23,7 @@ pub struct Heroes {
     /// The player's own results with each hero, empty if there are none.
     own: Vec<String>,
     caption: String,
+    duos: bool,
     accent: [f32; 3],
     scale: f32,
 }
@@ -42,10 +43,11 @@ impl Heroes {
         if stage != Stage::HeroPick || !settings.panels.heroes || view.offered.is_empty() {
             return None;
         }
-        if data.heroes.is_empty() {
+        let heroes = data.heroes(view.duos);
+        if heroes.is_empty() {
             return None;
         }
-        let ratings = Ratings::new(&data.heroes, lobby);
+        let ratings = Ratings::new(heroes, lobby);
         let columns = view.offered.iter().map(|id| {
             let hero = base_hero(id);
             let name = data.cards.get(hero).map(|card| card.name.clone());
@@ -59,7 +61,8 @@ impl Heroes {
         Some(Self {
             own: view.offered.iter().map(own).collect(),
             columns: columns.collect(),
-            caption: caption(settings, lobby),
+            caption: caption(settings, lobby, view.duos),
+            duos: view.duos,
             accent: settings.accent_rgb(),
             scale,
         })
@@ -150,12 +153,17 @@ impl Heroes {
 
                 let (top, base) = (px(74.0), px(124.0).round());
                 painter.fill(inner, base, right, base + px(1.0).max(1.0), BORDER)?;
-                let slot = (right - inner) / 8.0;
-                for (place, share) in rating.places.into_iter().enumerate() {
-                    let middle = inner + slot * (place as f32 + 0.5);
+                let count = places(self.duos);
+                let slot = (right - inner) / f32::from(count);
+                for (place, share) in (0..count).zip(rating.places) {
+                    let middle = inner + slot * (f32::from(place) + 0.5);
                     let bar = (base - top) * (share / highest) as f32;
-                    // The top four count as a win.
-                    let color = if place < 4 { [r, g, b, 1.0] } else { MUTED };
+                    // The top half counts as a win.
+                    let color = if is_top(place + 1, self.duos) {
+                        [r, g, b, 1.0]
+                    } else {
+                        MUTED
+                    };
                     let half = px(8.0);
                     let radius = px(3.0).min(bar / 2.0);
                     let area = [middle - half, base - bar, middle + half, base];
@@ -187,14 +195,15 @@ impl Heroes {
     }
 }
 
-fn caption(settings: &Settings, lobby: &[Tribe]) -> String {
+fn caption(settings: &Settings, lobby: &[Tribe], duos: bool) -> String {
     let adjusted = if lobby.is_empty() {
         "average of all lobbies".to_owned()
     } else {
         format!("adjusted for {}", names(lobby))
     };
     let players = Bracket::valid(settings.bracket).label();
-    format!("{players}, {adjusted}. Statistics: Firestone")
+    let mode = if duos { "Duos: " } else { "" };
+    format!("{mode}{players}, {adjusted}. Statistics: Firestone")
 }
 
 pub fn names(tribes: &[Tribe]) -> String {

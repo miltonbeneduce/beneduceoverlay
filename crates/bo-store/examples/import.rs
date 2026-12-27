@@ -19,7 +19,9 @@ fn main() -> anyhow::Result<()> {
         let odds = rounds.iter().filter(|round| round.odds.is_some()).count();
         println!("{game:?} rounds {} odds {odds}", rounds.len());
     }
-    println!("{:?}", store.heroes()?);
-    println!("{:?}", store.comps()?);
+    for duos in [false, true] {
+        println!("{:?}", store.heroes(duos)?);
+        println!("{:?}", store.comps(duos)?);
+    }
     Ok(())
 }

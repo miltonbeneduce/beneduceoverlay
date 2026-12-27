@@ -12,7 +12,7 @@ pub struct HeroStats {
     pub picked: u32,
     pub average: f64,
     pub deviation: f64,
-    /// Share of games finishing 1st to 8th. Sums to about 1.
+    /// Share of games finishing 1st to 8th, or to 4th in Duos. Sums to about 1.
     pub places: [f64; 8],
     /// Games and average placement when this tribe is in the lobby.
     pub tribes: Vec<(Tribe, u32, f64)>,

@@ -5894,6 +5894,9 @@ impl Combat {
                 "Invalid teammate warband size"
             );
             board.start_mode_is_snapshot = start_mode != StartMode::PreCombat;
+            if usize::from(warband.attacked) < warband.minions.len() {
+                board.next_attacker = warband.attacked;
+            }
             board.set_deity(warband.deity);
             board.apply_combat_effects_init(&warband.effects);
             board.tasty_lobster_level =

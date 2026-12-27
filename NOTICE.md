@@ -10,15 +10,23 @@ mechanics and artwork are trademarks and/or copyrights of Blizzard Entertainment
 Copyright its authors, licensed GPL-3.0-or-later.
 
 - Upstream commit: `f246baa0cb94a646a578d063446ea820a83f8c8a` (2026-12-22)
-- Copied unmodified: `bg-sim-core`, `bg-state-engine`, `bg-card-db`, `bg-log-watcher`
+- Copied unmodified: `bg-card-db`, `bg-log-watcher`
+- Copied and changed: `bg-state-engine`, `bg-sim-core`, as listed below
 - `crates/vendor/examples/` holds three upstream example files used by those crates' tests
 
 The positions of the leaderboard portraits and of the cards the game enlarges
 (`crates/bo-core/src/layout.rs`), and the rules for the buff counters
 (`crates/bo-core/src/table.rs`) also come from cinder.
 
-Keep the vendored crates unmodified so upstream patch updates can be copied over. If a local change
-becomes necessary, list it here.
+Keep changes to the vendored crates small so upstream patch updates can be copied over. Each one is
+marked with `Local change:` in the code and listed here (all made in December 2026):
+
+- `bg-state-engine`: tells the partners of Duos apart, so that every fight of a round is recorded
+  with the right players; the last fighters decide the round; remembers which minions already had
+  their turn to attack.
+- `bg-sim-core`: a board that fights again in Duos keeps its order of attack; Y'Shaarj left over from
+  an earlier fight no longer brings back itself, and is reported as uncertain; the bonus of Tavern
+  spells also comes from the player's own tags.
 
 ## Memory layout
 

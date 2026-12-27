@@ -14,7 +14,8 @@ fn main() {
             println!("attached in {:.1?}", started.elapsed());
             let started = Instant::now();
             println!("races: {:?}", reader.lobby_races());
-            println!("rating: {:?}", reader.rating());
+            println!("rating: {:?}", reader.rating(false));
+            println!("Duos rating: {:?}", reader.rating(true));
             // Names are personal data, so only their number is printed.
             println!(
                 "players: {:?}",

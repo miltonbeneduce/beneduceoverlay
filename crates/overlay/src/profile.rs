@@ -26,7 +26,8 @@ const MAX_FAILURES: u32 = 5;
 
 #[derive(Default)]
 struct Known {
-    rating: Option<i32>,
+    /// In Solo and in Duos.
+    ratings: [Option<i32>; 2],
     /// The match the names belong to.
     lobby: u64,
     names: Vec<(u8, String)>,
@@ -46,8 +47,9 @@ pub struct Profile {
     started: Option<u64>,
     /// When the last match ended.
     ended: Option<(u64, Instant)>,
-    ranks: Arc<Mutex<Option<Ranks>>>,
-    ranks_asked: bool,
+    /// The leaderboards of Solo and Duos.
+    ranks: Arc<Mutex<[Option<Ranks>; 2]>>,
+    ranks_asked: [bool; 2],
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -83,7 +85,7 @@ impl Profile {
             started: None,
             ended: None,
             ranks: Arc::default(),
-            ranks_asked: false,
+            ranks_asked: [false; 2],
         }
     }
 
@@ -107,7 +109,7 @@ impl Profile {
                 Request::Rating
             } else if playing && known.lobby != view.id && view.turn <= 2 {
                 Request::Names(view.id)
-            } else if !playing && (known.rating.is_none() || settling) {
+            } else if !playing && (known.ratings == [None; 2] || settling) {
                 Request::Rating
             } else {
                 return;
@@ -117,8 +119,8 @@ impl Profile {
         let _ = self.requests.send(request);
     }
 
-    pub fn rating(&self) -> Option<i32> {
-        lock(&self.known).rating
+    pub fn rating(&self, duos: bool) -> Option<i32> {
+        lock(&self.known).ratings[usize::from(duos)]
     }
 
     /// Whether a changed rating may still arrive for the match that just ended.
@@ -126,19 +128,22 @@ impl Profile {
         self.ended.is_some_and(|(_, at)| at.elapsed() < SETTLE)
     }
 
-    /// Loads the leaderboard once, as soon as rating and region are known.
-    pub fn load_ranks(&mut self, region: Option<&str>) {
-        let (Some(region), Some(rating), false) = (region, self.rating(), self.ranks_asked) else {
+    /// Loads the leaderboard of Solo or Duos once, as soon as rating and region are known.
+    pub fn load_ranks(&mut self, region: Option<&str>, duos: bool) {
+        let mode = usize::from(duos);
+        let (Some(region), Some(rating), false) =
+            (region, self.rating(duos), self.ranks_asked[mode])
+        else {
             return;
         };
-        self.ranks_asked = true;
+        self.ranks_asked[mode] = true;
         let (region, ranks) = (region.to_owned(), self.ranks.clone());
         thread::spawn(move || {
             let Some(folder) = Cache::default_folder() else {
                 return;
             };
-            match Ranks::load(&folder, &region, rating) {
-                Ok(loaded) => *lock(&ranks) = Some(loaded),
+            match Ranks::load(&folder, &region, rating, duos) {
+                Ok(loaded) => lock(&ranks)[mode] = Some(loaded),
                 Err(error) => eprintln!("the leaderboard is not available: {error:#}"),
             }
         });
@@ -151,7 +156,9 @@ impl Profile {
             return None;
         }
         let (_, name) = known.names.iter().find(|(other, _)| *other == seat)?;
-        lock(&self.ranks).as_ref()?.get(name)
+        lock(&self.ranks)[usize::from(view.duos)]
+            .as_ref()?
+            .get(name)
     }
 
     /// Everyone in this match with their rank, once names and leaderboard are known.
@@ -161,7 +168,7 @@ impl Profile {
             return None;
         }
         let ranks = lock(&self.ranks);
-        let ranks = ranks.as_ref()?;
+        let ranks = ranks[usize::from(view.duos)].as_ref()?;
         let names = known.names.iter();
         Some(Lobby {
             players: names
@@ -177,8 +184,10 @@ fn read(request: &Request, known: &Mutex<Known>) -> Result<(), Error> {
     let reader = GameProcess::attach(id)?;
     match request {
         Request::Rating => {
-            if let Some(rating) = reader.rating()? {
-                lock(known).rating = Some(rating);
+            for (mode, duos) in [false, true].into_iter().enumerate() {
+                if let Some(rating) = reader.rating(duos)? {
+                    lock(known).ratings[mode] = Some(rating);
+                }
             }
         }
         Request::Names(lobby) => {

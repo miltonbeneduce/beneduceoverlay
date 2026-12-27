@@ -58,6 +58,8 @@ enum View {
 pub struct Comps {
     view: View,
     lobby_known: bool,
+    /// There are only statistics about Solo, so the panel says so in Duos.
+    duos: bool,
     hover: Option<Target>,
     accent: [f32; 3],
     scale: f32,
@@ -72,6 +74,7 @@ impl Comps {
         settings: &Settings,
         data: &Data,
         lobby: &[Tribe],
+        duos: bool,
         scale: f32,
         room: i32,
     ) -> Option<Self> {
@@ -86,6 +89,7 @@ impl Comps {
         (!list.is_empty()).then(|| Self {
             view: View::List(list),
             lobby_known,
+            duos,
             hover: None,
             accent: settings.accent_rgb(),
             scale,
@@ -266,7 +270,12 @@ impl Comps {
                 let name = painter.fit(name, x - left - px(8.0))?;
                 painter.text(&name, left, top, bottom)?;
             }
-            let hint = self.text("Click a comp to see its cards", 11.0, 400, MUTED);
+            let hint = if self.duos {
+                "Solo statistics. Click for the cards"
+            } else {
+                "Click a comp to see its cards"
+            };
+            let hint = self.text(hint, 11.0, 400, MUTED);
             painter.text(&hint, left, px(height - FOOTER), px(height - 2.0))
         })
     }
@@ -329,7 +338,12 @@ impl Comps {
                     painter.paragraph(&name, area)?;
                 }
             }
-            let credit = self.text("Statistics: Firestone", 10.0, 400, MUTED);
+            let credit = if self.duos {
+                "Statistics from Solo: Firestone"
+            } else {
+                "Statistics: Firestone"
+            };
+            let credit = self.text(credit, 10.0, 400, MUTED);
             painter.text(&credit, left, px(height - 21.0), px(height - 4.0))
         })
     }

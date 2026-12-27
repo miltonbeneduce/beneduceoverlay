@@ -5,11 +5,11 @@ use crate::{
     odds::{DOWN, UP, luck_color, whole},
 };
 use anyhow::Result;
-use bo_core::{game::Stage, settings::Settings};
-use bo_data::{
-    cards::{Cards, base_hero},
-    odds::Luck,
+use bo_core::{
+    game::{Stage, is_top, places},
+    settings::Settings,
 };
+use bo_data::{cards::Cards, odds::Luck};
 use bo_store::Game;
 
 const WIDTH: f32 = 250.0;
@@ -20,6 +20,8 @@ const LISTED: usize = 10;
 /// What the panel shows. Redrawing is skipped while this stays equal.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Session {
+    /// Solo and Duos have ratings of their own, so only one of them is shown.
+    duos: bool,
     rating: Option<i32>,
     /// Place, hero name and rating change, newest first.
     games: Vec<(u8, String, Option<i32>)>,
@@ -30,26 +32,30 @@ pub struct Session {
 
 impl Session {
     /// `on_screen` says whether the Battlegrounds screen is open, `None` if that is unknown.
+    /// `rating` belongs to the mode in `duos`.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         stage: Stage,
         on_screen: Option<bool>,
         settings: &Settings,
         cards: &Cards,
         games: &[Game],
+        duos: bool,
         rating: Option<i32>,
         scale: f32,
     ) -> Option<Self> {
+        let games: Vec<&Game> = games.iter().filter(|game| game.duos == duos).collect();
         let between = matches!(stage, Stage::Idle | Stage::GameOver)
             && on_screen.unwrap_or(stage == Stage::GameOver);
         if !between || !settings.panels.session || (games.is_empty() && rating.is_none()) {
             return None;
         }
-        let row = |game: &Game| {
-            let hero = cards.get(base_hero(&game.hero));
-            let name = hero.map_or_else(|| "Unknown hero".to_owned(), |hero| hero.name.clone());
+        let row = |game: &&Game| {
+            let name = cards.hero_name(&game.hero);
             (game.place, name, game.rating_change())
         };
         Some(Self {
+            duos,
             rating: rating.or_else(|| games.iter().find_map(|game| game.rating_after)),
             games: games.iter().map(row).collect(),
             luck: Luck::total(games.iter().filter_map(|game| game.luck)),
@@ -69,11 +75,12 @@ impl Session {
         if count == 0 {
             return "No games yet".into();
         }
-        let places = self.games.iter().map(|game| f32::from(game.0));
-        let average = places.sum::<f32>() / count as f32;
-        let top = self.games.iter().filter(|game| game.0 <= 4).count();
+        let sum: f32 = self.games.iter().map(|game| f32::from(game.0)).sum();
+        let average = sum / count as f32;
+        let top = self.games.iter().filter(|game| is_top(game.0, self.duos));
+        let (top, half) = (top.count(), places(self.duos) / 2);
         let games = if count == 1 { "game" } else { "games" };
-        format!("{count} {games}  ·  {average:.1} average  ·  {top} top 4")
+        format!("{count} {games}  ·  {average:.1} average  ·  {top} top {half}")
     }
 
     pub fn draw(&self, painter: &Painter) -> Result<Bitmap> {
@@ -103,7 +110,12 @@ impl Session {
         painter.paint(&bitmap, |painter| {
             painter.panel(whole(&bitmap), px(8.0))?;
             let (left, right) = (px(MARGIN), px(WIDTH - MARGIN));
-            let title = text("This session".into(), 13.0, 700, accent);
+            let title = if self.duos {
+                "This session in Duos"
+            } else {
+                "This session"
+            };
+            let title = text(title.into(), 13.0, 700, accent);
             painter.text(&title, left, px(7.0), px(27.0))?;
             let mut y = 27.0;
             if let Some(rating) = self.rating {
@@ -139,8 +151,8 @@ impl Session {
                 let (top, bottom) = (px(y), px(y + ROW));
                 let middle = (top + bottom) / 2.0;
                 let badge = [left, middle - px(9.0), left + px(20.0), middle + px(9.0)];
-                // The top four count as a win.
-                let (fill, ink) = if *place <= 4 {
+                // The top half counts as a win.
+                let (fill, ink) = if is_top(*place, self.duos) {
                     (accent, [0.075, 0.082, 0.094, 1.0])
                 } else {
                     (BORDER, TEXT)
@@ -188,6 +200,9 @@ pub mod tests {
             }),
             deity: None,
             totals: None,
+            favorite: false,
+            duos: false,
+            partner: None,
         }
     }
 
@@ -196,7 +211,7 @@ pub mod tests {
         let (cards, mut settings) = (sample_cards(), Settings::default());
         let games = [game(1, Some(68)), game(6, Some(-40)), game(4, None)];
         let panel = |stage, screen, settings: &Settings, games: &[Game]| {
-            Session::new(stage, screen, settings, &cards, games, None, 1.0)
+            Session::new(stage, screen, settings, &cards, games, false, None, 1.0)
         };
         let shown = panel(Stage::Idle, Some(true), &settings, &games).unwrap();
         assert_eq!((shown.rating, shown.change()), (Some(4568), Some(28)));
@@ -209,6 +224,25 @@ pub mod tests {
         assert!(panel(Stage::Idle, None, &settings, &games).is_none());
         assert!(panel(Stage::GameOver, None, &settings, &games).is_some());
         assert!(panel(Stage::Idle, Some(true), &settings, &[]).is_none());
+
+        // Duos is counted on its own, and only places 1 and 2 are a win.
+        let mut both = games.clone();
+        both[1].duos = true;
+        both[2].duos = true;
+        both[2].place = 2;
+        let shown = Session::new(
+            Stage::Idle,
+            Some(true),
+            &settings,
+            &cards,
+            &both,
+            true,
+            Some(428),
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(shown.summary(), "2 games  ·  4.0 average  ·  1 top 2");
+        assert_eq!((shown.rating, shown.change()), (Some(428), Some(-40)));
         settings.panels.session = false;
         assert!(panel(Stage::Idle, Some(true), &settings, &games).is_none());
     }
@@ -235,6 +269,7 @@ pub mod tests {
                 &settings,
                 &cards,
                 games,
+                false,
                 rating,
                 1.0,
             )

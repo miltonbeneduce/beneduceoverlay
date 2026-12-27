@@ -1,7 +1,7 @@
 # Beneduce Overlay
 
-A free overlay for Hearthstone **Battlegrounds** (Solo) on Windows. It shows statistics while you
-play and keeps a history of your matches. It never plays for you.
+A free overlay for Hearthstone **Battlegrounds** (Solo and Duos) on Windows. It shows statistics
+while you play and keeps a history of your matches. It never plays for you.
 
 **[Download the latest version](https://github.com/miltonbeneduce/beneduceoverlay/releases/latest)**
 
@@ -56,11 +56,20 @@ the deity from your last fight against them. Only things you have already seen a
 
 ![The last known board of an opponent](docs/images/opponent.png)
 
+### In Duos
+
+- **Fights:** a round is up to three fights, because partners step in for each other. The odds are
+  always for the two boards on screen. A partner who may still step in is not counted.
+- **Opponents:** each team shows both players, and pointing at one shows both boards.
+- **Statistics:** heroes and ratings are those of Duos. Nobody publishes comp statistics for Duos, so
+  the comps are from Solo, and the overlay says so.
+
 ### Before and after
 
 - **Lobby ratings:** the public ratings in your lobby, the average, and how you compare. Blizzard
   only publishes the top players (in Europe from about 8000), so in most lobbies nobody is listed.
-- **Last match:** gold spent, refreshes, triples, damage, biggest minion and more.
+- **Last match:** gold spent, refreshes, triples, damage, biggest minion and more, and what stood out:
+  a minion order that would have won more often, unusual luck, or the turn from which you were behind.
 - **This session:** your rating, places and luck since you started playing.
 
 ![The panels for the last match and the lobby ratings](docs/images/panels.png)
@@ -71,13 +80,22 @@ A picture of your final board is saved in `Pictures\Beneduce Overlay` after each
 
 ## Between matches
 
-**History** shows your rating over time and how you do with each hero and comp.
+**History** shows your rating over time and how you do with each hero and comp, for Solo and Duos
+apart.
 
 ![The match history](docs/images/history.png)
 
 **Game review** (the picture at the top) shows every fight of a match with both boards and the odds.
-Drag your minions into another order to see what the odds would have been. This works for your latest
-200 matches.
+Drag your minions into another order to see what the odds would have been. In Duos this works for the
+first fight you play yourself in a round.
+
+**What stood out** sums the match up in up to three sentences. Click one to see its fight, already in
+the better order if it is about that. No AI is involved: every number comes from the same simulated
+fights as the odds. Better orders are found with hindsight, because during the match you could not know
+exactly what you would face.
+
+Click the star of a match to make it a **favorite**. The fights of your latest 200 matches are kept,
+and those of your favorites forever.
 
 **Settings** switches every panel on or off, and changes the size and the accent colour.
 
@@ -101,10 +119,9 @@ Drag your minions into another order to see what the odds would have been. This 
 | The overlay does not appear | Set Hearthstone to windowed or borderless fullscreen, and restart it once. |
 | Ctrl+F does nothing | Another program uses that shortcut. Click "Find" in the overlay instead. |
 | No ratings are shown | Allow "Read ratings from the game's memory" in the tray menu. |
-| Duos does not work | Only Solo is supported. |
 
 **Updating:** quit the overlay in the tray menu, then replace the old files with the new ones. Your
-history is kept. After version 0.2.0 has opened it, version 0.1.0 can no longer read it.
+history is kept, but once a new version has opened it, older versions can no longer read it.
 
 **Removing:** delete the extracted folder. To remove your history and settings too, delete
 `%APPDATA%\BeneduceOverlay` and `%LOCALAPPDATA%\BeneduceOverlay`.

@@ -57,9 +57,9 @@ impl Odds {
         self.win + self.tie / 2.0
     }
 
-    /// The chance of what really happened.
-    pub fn chance_of(&self, damage: i16) -> f32 {
-        match damage.signum() {
+    /// The chance of what really happened: 1 for a win, 0 for a tie and -1 for a loss.
+    pub fn chance_of(&self, result: i8) -> f32 {
+        match result.signum() {
             1 => self.win,
             0 => self.tie,
             _ => self.loss,
@@ -88,13 +88,14 @@ pub struct Luck {
 }
 
 impl Luck {
-    /// `None` without a fight whose odds are known. Guesses do not count.
-    pub fn of<'a>(fights: impl IntoIterator<Item = (&'a Odds, i16)>) -> Option<Self> {
+    /// `None` without a fight whose odds are known. Guesses do not count. Results are 1 for a win,
+    /// 0 for a tie and -1 for a loss.
+    pub fn of<'a>(fights: impl IntoIterator<Item = (&'a Odds, i8)>) -> Option<Self> {
         let sure = fights
             .into_iter()
             .filter(|(odds, _)| odds.unsure.is_empty());
-        Self::total(sure.map(|(odds, damage)| {
-            let points = match damage.signum() {
+        Self::total(sure.map(|(odds, result)| {
+            let points = match result.signum() {
                 1 => 1.0,
                 0 => 0.5,
                 _ => 0.0,
@@ -256,10 +257,10 @@ mod tests {
             odds(1.0, 0.0, &[]),
             odds(0.0, 0.0, &["X"]),
         );
-        let wins = |fights: &[(&Odds, i16)]| Luck::of(fights.iter().copied()).map(|l| l.wins);
-        assert_eq!(wins(&[(&even, 5), (&sure, 9), (&guess, 9)]), Some(0.5));
-        assert_eq!(wins(&[(&even, -5), (&even, 0)]), Some(-0.5));
-        assert_eq!(wins(&[(&guess, 9)]), None);
+        let wins = |fights: &[(&Odds, i8)]| Luck::of(fights.iter().copied()).map(|l| l.wins);
+        assert_eq!(wins(&[(&even, 1), (&sure, 1), (&guess, 1)]), Some(0.5));
+        assert_eq!(wins(&[(&even, -1), (&even, 0)]), Some(-0.5));
+        assert_eq!(wins(&[(&guess, 1)]), None);
         assert_eq!(odds(0.2, 0.3, &[]).chance_of(0), 0.3);
     }
 
@@ -268,7 +269,7 @@ mod tests {
         let even = odds(0.5, 0.0, &[]);
         let words = |won: usize, lost: usize| {
             let results = std::iter::repeat_n(1, won).chain(std::iter::repeat_n(-1, lost));
-            let luck = Luck::of(results.map(|damage| (&even, damage))).unwrap();
+            let luck = Luck::of(results.map(|result| (&even, result))).unwrap();
             format!("{}, {}", luck.name(), luck.detail())
         };
         assert_eq!(words(5, 5), "Average, as many wins as expected");
@@ -280,8 +281,8 @@ mod tests {
         assert_eq!(words(53, 47), "Average, 3 more wins than expected");
         // What was certain and happened is not luck.
         let sure = odds(1.0, 0.0, &[]);
-        assert_eq!(Luck::of([(&sure, 5)]).unwrap().level(), 0);
-        assert_eq!(Luck::of([(&sure, -5)]).unwrap().level(), -2);
+        assert_eq!(Luck::of([(&sure, 1)]).unwrap().level(), 0);
+        assert_eq!(Luck::of([(&sure, -1)]).unwrap().level(), -2);
     }
 
     #[test]

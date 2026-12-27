@@ -81,36 +81,38 @@ impl Cards {
     }
 
     /// What Bob can sell on this tier, sorted by type. `lobby` is empty while the types are unknown.
-    pub fn shop(&self, tier: u8, spells: bool, lobby: &[Tribe]) -> Vec<&Card> {
+    /// Some cards only exist in Duos.
+    pub fn shop(&self, tier: u8, spells: bool, lobby: &[Tribe], duos: bool) -> Vec<&Card> {
         let of_tier = |card: &&Card| card.in_pool && card.tier == Some(tier);
-        sorted(self.for_sale(lobby).filter(of_tier), spells, lobby)
+        sorted(self.for_sale(lobby, duos).filter(of_tier), spells, lobby)
     }
 
     /// What the first or the second Timewarped Tavern can sell, sorted by type.
-    pub fn timewarps(&self, second: bool, spells: bool, lobby: &[Tribe]) -> Vec<&Card> {
+    pub fn timewarps(&self, second: bool, spells: bool, lobby: &[Tribe], duos: bool) -> Vec<&Card> {
         let tier = if second { 5 } else { 3 };
         let of_tier = |card: &&Card| card.timewarp && card.tier == Some(tier);
-        sorted(self.for_sale(lobby).filter(of_tier), spells, lobby)
+        sorted(self.for_sale(lobby, duos).filter(of_tier), spells, lobby)
     }
 
     fn for_sale<'a, 'b>(
         &'a self,
         lobby: &'b [Tribe],
+        duos: bool,
     ) -> impl Iterator<Item = &'a Card> + use<'a, 'b> {
         self.list
             .iter()
-            .filter(|card| !card.duos && card.normal.is_none())
+            .filter(move |card| (duos || !card.duos) && card.normal.is_none())
             .filter(|card| card.fits(lobby))
     }
 
     /// Cards whose name or text contains `text`. Names come first, then cards of this lobby.
-    pub fn search(&self, text: &str, lobby: &[Tribe]) -> Vec<&Card> {
+    pub fn search(&self, text: &str, lobby: &[Tribe], duos: bool) -> Vec<&Card> {
         let text = text.trim().to_lowercase();
         if text.is_empty() {
             return Vec::new();
         }
         let mut found: Vec<_> = self
-            .for_sale(&[])
+            .for_sale(&[], duos)
             .filter(|card| card.in_pool || card.timewarp)
             .filter_map(|card| {
                 let name = card.name.to_lowercase();
@@ -142,6 +144,17 @@ impl Cards {
 
     pub fn get(&self, id: &str) -> Option<&Card> {
         self.by_id.get(id).map(|&index| &self.list[index])
+    }
+
+    /// What to call a hero, with any skin.
+    pub fn hero_name(&self, id: &str) -> String {
+        match (base_hero(id), self.get(base_hero(id))) {
+            (_, Some(hero)) => hero.name.clone(),
+            // They fight with the boards of players who are out, the second one only in Duos.
+            ("TB_BaconShop_HERO_KelThuzad", _) => "Kel'Thuzad (ghost)".to_owned(),
+            ("TB_BaconShop_HERO_Deathwhisper", _) => "Lady Deathwhisper (ghost)".to_owned(),
+            _ => "Unknown hero".to_owned(),
+        }
     }
 
     /// The normal version of a golden minion; any other card is returned as it is.
@@ -391,6 +404,21 @@ pub(crate) mod tests {
         Cards::split(parse(CARDS.as_bytes()).unwrap()).0
     }
 
+    /// The same cards for the simulator.
+    pub fn sample_sim() -> Vec<SimCard> {
+        Cards::split(parse(CARDS.as_bytes()).unwrap()).1
+    }
+
+    #[test]
+    fn every_hero_has_a_name_even_ghosts() {
+        let cards = sample();
+        let names = ["HERO_A_SKIN_B", "TB_BaconShop_HERO_KelThuzad", "X"];
+        assert_eq!(
+            names.map(|id| cards.hero_name(id)),
+            ["Hero A", "Kel'Thuzad (ghost)", "Unknown hero"]
+        );
+    }
+
     #[test]
     fn keeps_battlegrounds_cards_and_maps_golden_ones() {
         let cards = sample();
@@ -424,16 +452,27 @@ pub(crate) mod tests {
         ]"#;
         let cards = Cards::split(parse(file.as_bytes()).unwrap()).0;
         let ids = |list: Vec<&Card>| list.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(cards.shop(1, false, &[])), ["BEAST", "NEUTRAL"]);
-        assert_eq!(ids(cards.shop(1, false, &[Tribe::Demon])), ["NEUTRAL"]);
-        assert_eq!(ids(cards.shop(1, true, &[Tribe::Demon])), ["SPELL"]);
-        assert_eq!(ids(cards.timewarps(true, false, &[])), ["WARP"]);
-        assert!(cards.timewarps(false, false, &[]).is_empty());
-        assert!(cards.timewarps(true, false, &[Tribe::Beast]).is_empty());
-        let all = ids(cards.search(" CAT", &[Tribe::Demon]));
+        assert_eq!(ids(cards.shop(1, false, &[], false)), ["BEAST", "NEUTRAL"]);
+        assert_eq!(
+            ids(cards.shop(1, false, &[Tribe::Demon], false)),
+            ["NEUTRAL"]
+        );
+        let duos = ids(cards.shop(1, false, &[Tribe::Demon], true));
+        assert_eq!(duos, ["NEUTRAL", "DUO"]);
+        assert!(cards.search("duo", &[], false).is_empty());
+        assert_eq!(ids(cards.search("duo", &[], true)), ["DUO"]);
+        assert_eq!(ids(cards.shop(1, true, &[Tribe::Demon], false)), ["SPELL"]);
+        assert_eq!(ids(cards.timewarps(true, false, &[], false)), ["WARP"]);
+        assert!(cards.timewarps(false, false, &[], false).is_empty());
+        assert!(
+            cards
+                .timewarps(true, false, &[Tribe::Beast], false)
+                .is_empty()
+        );
+        let all = ids(cards.search(" CAT", &[Tribe::Demon], false));
         assert_eq!(all, ["SPELL", "WARP", "BEAST"]);
-        assert_eq!(ids(cards.search("tabby", &[])), ["BEAST"]);
-        assert!(cards.search(" ", &[]).is_empty());
+        assert_eq!(ids(cards.search("tabby", &[], false)), ["BEAST"]);
+        assert!(cards.search(" ", &[], false).is_empty());
         assert_eq!(cards.by_dbf(5).unwrap().id, "WARP");
     }
 
@@ -455,7 +494,7 @@ pub(crate) mod tests {
         ];
         let cards = Cards::split(parse(format!("[{}]", list.join(",")).as_bytes()).unwrap()).0;
         let order = |lobby: &[Tribe]| {
-            let list = cards.shop(1, false, lobby);
+            let list = cards.shop(1, false, lobby, false);
             let ids = list.iter().map(|card| card.id.as_str()).collect::<String>();
             (
                 ids,

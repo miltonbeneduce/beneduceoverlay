@@ -2,6 +2,7 @@
 
 pub mod cards;
 pub mod comps;
+pub mod feedback;
 pub mod heroes;
 pub mod odds;
 pub mod ranks;

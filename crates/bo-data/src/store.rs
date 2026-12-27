@@ -39,7 +39,19 @@ pub struct Data {
     /// The same cards for the fight simulator.
     pub sim_cards: Arc<Vec<bg_card_db::Card>>,
     pub heroes: Vec<HeroStats>,
+    /// The same for Duos, with places from 1 to 4.
+    pub duos_heroes: Vec<HeroStats>,
     pub comps: Vec<CompStats>,
+}
+
+impl Data {
+    pub fn heroes(&self, duos: bool) -> &[HeroStats] {
+        if duos {
+            &self.duos_heroes
+        } else {
+            &self.heroes
+        }
+    }
 }
 
 pub struct Store {
@@ -84,15 +96,18 @@ impl Store {
         let mut errors = Vec::new();
         let list: Vec<Entry> = self.part("cards", CARDS_URL, &mut errors, cards::parse);
         let (cards, sim_cards) = Cards::split(list);
-        let heroes = self.part(
-            &format!("heroes-{}", bracket.0),
-            &format!(
-                "{STATS_URL}/hero-stats/mmr-{}/last-patch/overview-from-hourly.gz.json",
-                bracket.0
-            ),
-            &mut errors,
-            heroes::parse,
-        );
+        let mut heroes = |name: &str, folder: &str| {
+            self.part(
+                &format!("{name}-{}", bracket.0),
+                &format!(
+                    "{STATS_URL}{folder}/hero-stats/mmr-{}/last-patch/overview-from-hourly.gz.json",
+                    bracket.0
+                ),
+                &mut errors,
+                heroes::parse,
+            )
+        };
+        let (heroes, duos_heroes) = (heroes("heroes", ""), heroes("heroes-duos", "/duo"));
         // Golden cards can only be recognised with the card list.
         let comps = if cards.list().is_empty() {
             Vec::new()
@@ -108,6 +123,7 @@ impl Store {
             cards,
             sim_cards: Arc::new(sim_cards),
             heroes,
+            duos_heroes,
             comps,
         };
         (data, errors)

@@ -47,6 +47,8 @@ pub struct Panels {
     pub session: bool,
     /// Numbers about the match that just ended.
     pub recap: bool,
+    /// What stood out in the match that just ended, below its numbers.
+    pub feedback: bool,
     /// Saves a picture of the last board after every match.
     pub picture: bool,
     /// Buttons that open every minion and spell of a tier.
@@ -82,7 +84,7 @@ pub const ACCENTS: [(&str, &str); 14] = [
 pub type Switch = (&'static str, fn(&mut Panels) -> &mut bool);
 
 impl Panels {
-    pub const SWITCHES: [Switch; 17] = [
+    pub const SWITCHES: [Switch; 18] = [
         ("Hero statistics", |panels| &mut panels.heroes),
         ("Comp statistics", |panels| &mut panels.comps),
         ("Fight odds", |panels| &mut panels.odds),
@@ -99,6 +101,7 @@ impl Panels {
         ("Deity and timewarps", |panels| &mut panels.deity),
         ("Session recap", |panels| &mut panels.session),
         ("End-of-game stats", |panels| &mut panels.recap),
+        ("End-of-game feedback", |panels| &mut panels.feedback),
         ("Save final board to Pictures", |panels| &mut panels.picture),
         ("Turn counter", |panels| &mut panels.turn),
         ("Actions per minute", |panels| &mut panels.apm),
@@ -135,6 +138,7 @@ impl Default for Panels {
             ratings: true,
             session: true,
             recap: true,
+            feedback: true,
             picture: true,
             browser: true,
             search: true,

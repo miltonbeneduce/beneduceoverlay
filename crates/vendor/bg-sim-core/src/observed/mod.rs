@@ -784,6 +784,8 @@ fn collect_coverage_warnings(
     coverage_warnings: &mut Vec<CoverageWarning>,
 ) {
     let unknown_tribes = board.iter().any(|unit| !unit.card_known);
+    // Local change: a board that fights again in Duos may go on in the middle.
+    let check_opener = check_opener && setup.attacked == [0; 2];
     let unexpected_opener = (check_opener && !setup.first_attacker_is_immediate)
         .then_some(setup.first_attacker_position)
         .flatten()
@@ -1015,7 +1017,16 @@ fn side_tavern_spell_bonus(side: Option<&SideSnapshot>) -> (u16, u16) {
             hp = hp.saturating_add(u16::try_from(h).unwrap_or(u16::MAX));
         }
     }
-    (atk, hp)
+    // Local change: not every source of the bonus has an enchantment that is known here, but the
+    // game also logs the sum for each side.
+    let logged = |tag| {
+        let value = side.player_or_transfer_tag_i64(tag).unwrap_or(0).max(0);
+        u16::try_from(value).unwrap_or(u16::MAX)
+    };
+    (
+        atk.max(logged("TAVERN_SPELL_ATTACK_INCREASE")),
+        hp.max(logged("TAVERN_SPELL_HEALTH_INCREASE")),
+    )
 }
 
 fn side_persistent_beast_aura(side: Option<&SideSnapshot>) -> (i32, i32) {
@@ -1558,6 +1569,8 @@ fn build_snapshot_scenario_impl(
         },
         damage_cap,
     };
+    // Local change: in Duos a board that fights again keeps its order of attack.
+    [scenario.friendly.attacked, scenario.opponent.attacked] = combat.setup.attacked;
     let mut first_attacker = if combat.setup.first_attacker_is_immediate {
         None
     } else {
@@ -1567,6 +1580,26 @@ fn build_snapshot_scenario_impl(
         })
     };
     let mut unsupported_effects = unsupported_effects(combat, &coverage_warnings);
+    // Local change: the Aberrations that died before a Deity awoke are not logged with the fight.
+    for (side, board) in [
+        (CombatSide::Friendly, &combat.friendly),
+        (CombatSide::Opposing, &combat.opposing),
+    ] {
+        let yshaarj = |minion: &&bg_state_engine::Minion| {
+            matches!(minion.card_id.as_deref(), Some("BGFYM_011" | "BGFYM_011_G"))
+        };
+        if let Some(minion) = board.iter().find(yshaarj) {
+            unsupported_effects.push(UnsupportedEffect {
+                side: Some(side),
+                source: EffectSource::Minion,
+                card_id: minion.card_id.clone(),
+                name: "Y'Shaarj".into(),
+                carrier: None,
+                detail: "The Aberrations that died earlier are not known".into(),
+                count: 1,
+            });
+        }
+    }
     let opening_only = opening_only_effects(combat, cards, &unsupported_effects);
     for (side, warband, slot) in [
         (

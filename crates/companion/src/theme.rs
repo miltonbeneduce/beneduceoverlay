@@ -1,5 +1,6 @@
 //! Colours and fonts, the same as in the overlay.
 
+use bo_core::game::is_top;
 use bo_data::odds::Luck;
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontFamily, FontId, RichText, Stroke, TextStyle,
@@ -79,6 +80,13 @@ pub fn color([r, g, b]: [f32; 3]) -> Color32 {
     Color32::from_rgb(byte(r), byte(g), byte(b))
 }
 
+/// Keeps the scroll bar of a list next to it. Otherwise it covers the right end while the mouse is
+/// there.
+pub fn beside_scroll_bar(ui: &mut eframe::egui::Ui) {
+    let scroll = &mut ui.spacing_mut().scroll;
+    scroll.floating_allocated_width = scroll.bar_width + 2.0;
+}
+
 pub fn strong(text: impl Into<String>, size: f32) -> RichText {
     RichText::new(text).font(FontId::new(size, bold()))
 }
@@ -122,10 +130,48 @@ pub fn card() -> egui::Frame {
         .inner_margin(egui::Margin::same(12))
 }
 
-/// The place in a coloured square. The top four count as a win.
-pub fn place(ui: &mut egui::Ui, place: u8, accent: Color32) {
+/// A star that is filled for favorites. Returns `true` if it was clicked.
+pub fn star(ui: &egui::Ui, id: egui::Id, area: egui::Rect, filled: bool, accent: Color32) -> bool {
+    let response = ui.interact(area, id, egui::Sense::click());
+    let color = if filled || response.hovered() {
+        accent
+    } else {
+        MUTED
+    };
+    let (center, radius) = (area.center(), area.height().min(area.width()) / 2.0 - 1.0);
+    let corners: Vec<_> = (0..10)
+        .map(|corner| {
+            let turn = std::f32::consts::PI * (corner as f32 / 5.0 - 0.5);
+            let radius = radius * if corner % 2 == 0 { 1.0 } else { 0.45 };
+            center + radius * egui::Vec2::angled(turn)
+        })
+        .collect();
+    if filled {
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(center, color);
+        for (index, &corner) in (0u32..).zip(&corners) {
+            mesh.colored_vertex(corner, color);
+            mesh.add_triangle(0, index + 1, (index + 1) % 10 + 1);
+        }
+        ui.painter().add(mesh);
+    }
+    let stroke = egui::Stroke::new(1.2, color);
+    ui.painter().add(egui::Shape::closed_line(corners, stroke));
+    let hint = if filled {
+        "Remove from your favorites"
+    } else {
+        "Save as a favorite. The fights of a favorite are never deleted, so you can always review it."
+    };
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(hint)
+        .clicked()
+}
+
+/// The place in a coloured square. The top half counts as a win.
+pub fn place(ui: &mut eframe::egui::Ui, place: u8, duos: bool, accent: Color32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 20.0), egui::Sense::hover());
-    let (fill, ink) = if place <= 4 {
+    let (fill, ink) = if is_top(place, duos) {
         (accent, BACKGROUND)
     } else {
         (LINE, TEXT)

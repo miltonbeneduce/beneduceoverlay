@@ -60,6 +60,7 @@ fn sample() -> Data {
             places: [0.125; 8],
             tribes: Vec::new(),
         }],
+        duos_heroes: Vec::new(),
         comps: serde_json::from_str::<Vec<CompStats>>(
             r#"[{"archetype":"demon_test","cards":[["MINION",0.9]],
                 "brackets":[{"bracket":100,"games":5000,"average":3.5,
@@ -78,7 +79,8 @@ fn panels_follow_stage_settings_and_data() {
     let heroes = |stage, settings: &Settings, data: &Data| {
         Heroes::new(&view, stage, settings, data, &LOBBY, |_| None, 1.0)
     };
-    let comps = |stage, settings: &Settings| Comps::new(stage, settings, &data, &LOBBY, 1.0, 900);
+    let comps =
+        |stage, settings: &Settings| Comps::new(stage, settings, &data, &LOBBY, false, 1.0, 900);
     for stage in [Stage::Idle, Stage::Combat, Stage::GameOver] {
         assert!(heroes(stage, &settings, &data).is_none());
         assert!(comps(stage, &settings).is_none());
@@ -106,7 +108,7 @@ fn a_click_opens_a_comp_and_goes_back() {
     let painter = Painter::new().unwrap();
     let (data, settings) = (sample(), Settings::default());
     // Twice the size, to check that clicks are scaled too.
-    let panel = |lobby| Comps::new(Stage::Shop, &settings, &data, lobby, 2.0, 1800).unwrap();
+    let panel = |lobby| Comps::new(Stage::Shop, &settings, &data, lobby, false, 2.0, 1800).unwrap();
     let choose = Some(Click::Choose("demon_test".into()));
     let list = panel(&LOBBY);
     assert_eq!(list.click((50, 20)), None);
@@ -154,7 +156,7 @@ fn statistics_do_not_leak() {
         .unwrap()
         .draw(&painter)
         .unwrap();
-        let comps = Comps::new(Stage::Shop, &settings, &data, &LOBBY, 1.0, 900).unwrap();
+        let comps = Comps::new(Stage::Shop, &settings, &data, &LOBBY, true, 1.0, 900).unwrap();
         comps.draw(&painter).unwrap();
         comps
             .choose(Some("demon_test"), |cards| {
@@ -186,7 +188,7 @@ fn combat_panels_do_not_leak() {
     };
     crate::canvas::assert_no_leak(|_| {
         let over = Stage::GameOver;
-        Recap::new(Some(&last), over, None, &settings, &cards, 1.0)
+        Recap::new(Some(&last), over, None, &settings, &cards, &[], 1.0)
             .unwrap()
             .draw(&painter)
             .unwrap();
@@ -201,6 +203,7 @@ fn combat_panels_do_not_leak() {
             &settings,
             &cards,
             &games,
+            false,
             None,
             1.0,
         )
@@ -254,11 +257,21 @@ fn table_and_browser_do_not_leak() {
         let bar = Bar::new(&view, Stage::Shop, &settings, open, Some((90, 9)), 1.0).unwrap();
         bar.draw(&painter).unwrap();
         let open = (&browser::FIRST, 0);
-        Browser::new(Stage::Shop, &settings, &cards, &[], open, false, 1.0, 310)
-            .unwrap()
-            .hover(Some((100, 180)), |keys| vec![Some(art.clone()); keys.len()])
-            .draw(&painter)
-            .unwrap();
+        Browser::new(
+            Stage::Shop,
+            &settings,
+            &cards,
+            &[],
+            false,
+            open,
+            false,
+            1.0,
+            310,
+        )
+        .unwrap()
+        .hover(Some((100, 180)), |keys| vec![Some(art.clone()); keys.len()])
+        .draw(&painter)
+        .unwrap();
     });
 }
 
@@ -321,6 +334,7 @@ fn table_preview() {
             &settings,
             &data.cards,
             lobby,
+            false,
             shown,
             typing,
             1.0,
@@ -404,6 +418,71 @@ fn opponents_preview() {
     picture.save("opponents");
 }
 
+/// Draws the panels that look different in Duos.
+#[test]
+#[ignore = "writes a picture for looking at, and downloads statistics and cards"]
+fn duos_preview() {
+    let painter = Painter::new().unwrap();
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/preview/cache");
+    let store = Store::new(folder.into());
+    let (data, errors) = store.load(Bracket(100));
+    assert!(errors.is_empty(), "{errors:?}");
+    let settings = Settings::default();
+    let (width, height) = (1920, 1080);
+    let area = Rect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    let mut picture = Picture::new(width, height);
+    let mut add = |bitmap: crate::canvas::Bitmap, place: Rect| {
+        picture.add(&bitmap, place.x, place.y);
+    };
+    let mut view = offered(&["BG34_HERO_000", "BG20_HERO_101", "TB_BaconShop_HERO_02"]);
+    view.duos = true;
+    let own = |hero: &str| hero.ends_with("00").then_some((3, 1.67));
+    let heroes = Heroes::new(&view, Stage::HeroPick, &settings, &data, &LOBBY, own, 1.0);
+    let heroes = heroes.unwrap().draw(&painter).unwrap();
+    let place = layout::heroes(area, (heroes.width, heroes.height), 1.0);
+    add(heroes, place);
+
+    let boards = [
+        &["BG33_883_G", "BG33_884", "BG35_883"][..],
+        &["BG26_867_G", "BG33_885_G"],
+    ];
+    let heroes = ["BG34_HERO_000", "BG20_HERO_101"];
+    let others = [1, 2, 4].into_iter().flat_map(|place| {
+        (0..2).map(move |partner| {
+            let seen = (place != 2 || partner == 0).then(|| opponents::board(boards[partner]));
+            let mut other = opponents::opponent(place, if place == 4 { 0 } else { 20 }, seen);
+            other.hero = heroes[partner].into();
+            other
+        })
+    });
+    let mut view = opponents::shop(others.collect());
+    view.duos = true;
+    let labels = Labels::new(&view, Stage::Shop, &settings, &data.cards, 1.0, 1.0);
+    let labels = labels.unwrap().draw(&painter).unwrap();
+    let place = layout::labels(area, (labels.width, labels.height)).unwrap();
+    add(labels, place);
+    let load = |cards: Vec<Key>| {
+        let load = |(card, width): Key| Some(pictures::load(&store, &card, width));
+        cards.into_iter().map(load).collect()
+    };
+    let (stage, cards) = (Stage::Shop, &data.cards);
+    let details = Details::new(&view, stage, &settings, cards, Some(4), |_| None, load, 1.0);
+    let details = details.unwrap().draw(&painter).unwrap();
+    let place = layout::opponent(area, 4, (details.width, details.height));
+    add(details, place);
+    let room = layout::comps_room(area, 1.0);
+    let comps = Comps::new(stage, &settings, &data, &LOBBY, true, 1.0, room).unwrap();
+    let comps = comps.draw(&painter).unwrap();
+    let place = layout::comps(area, (comps.width, comps.height), 1.0);
+    add(comps, place);
+    picture.save("duos");
+}
+
 /// Draws both panels with real statistics from the cache, as they would sit on the screen.
 #[test]
 #[ignore = "writes pictures for looking at, and downloads statistics"]
@@ -439,7 +518,7 @@ fn preview() {
         let place = layout::heroes(area, (heroes.width, heroes.height), scale);
         picture.add(&heroes, place.x, place.y);
         let room = layout::comps_room(area, scale);
-        let panel = Comps::new(Stage::Shop, &settings, &data, lobby, scale, room).unwrap();
+        let panel = Comps::new(Stage::Shop, &settings, &data, lobby, false, scale, room).unwrap();
         let store = Store::new(folder.into());
         let mut left = 20;
         for comp in [

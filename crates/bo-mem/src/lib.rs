@@ -77,8 +77,13 @@ impl<M: Memory> Reader<M> {
         Ok((!races.is_empty()).then_some(races))
     }
 
-    /// The player's own Solo rating. `None` while the game has not received it yet.
-    pub fn rating(&self) -> Result<Option<i32>, Error> {
+    /// The player's own rating in Solo or Duos. `None` while the game has not received it yet.
+    pub fn rating(&self, duos: bool) -> Result<Option<i32>, Error> {
+        let name = if duos {
+            "<DuosRating>k__BackingField"
+        } else {
+            "<Rating>k__BackingField"
+        };
         let memory = &self.memory;
         let manager = self.runtime.class(
             memory,
@@ -100,7 +105,7 @@ impl<M: Memory> Reader<M> {
             for item in mono::map_values(memory, cache)? {
                 let class = Class::of(memory, item)?;
                 if class.is(memory, "NetCacheBaconRatingInfo")? {
-                    let field = class.field(memory, "<Rating>k__BackingField")?;
+                    let field = class.field(memory, name)?;
                     let rating = mono::int(memory, item + u64::from(field.offset))?;
                     return Ok(i32::try_from(rating).ok());
                 }
@@ -342,10 +347,14 @@ mod tests {
             &mut fake,
             0x7_0000,
             "NetCacheBaconRatingInfo",
-            &[("<Rating>k__BackingField", 0x10)],
+            &[
+                ("<Rating>k__BackingField", 0x10),
+                ("<DuosRating>k__BackingField", 0x14),
+            ],
         );
         object(&mut fake, 0x9_0900, 0x7_0000);
         fake.int(0x9_0910, 4568);
+        fake.int(0x9_0914, 6120);
         // The players of the current match.
         fake.int(0x8000 + 0x100, 3);
         fake.pointer(0x9000 + 0x48, 0x9C00);
@@ -376,7 +385,8 @@ mod tests {
     #[test]
     fn reads_rating_and_players() {
         let reader = Reader::new(profile(), BASE).unwrap();
-        assert_eq!(reader.rating(), Ok(Some(4568)));
+        assert_eq!(reader.rating(false), Ok(Some(4568)));
+        assert_eq!(reader.rating(true), Ok(Some(6120)));
         let players = vec![(3, "Ann".to_owned()), (8, "Žofie".to_owned())];
         assert_eq!(reader.players(), Ok(players));
         assert_eq!(reader.lobby_races(), Ok(Some(vec![15])));
@@ -385,8 +395,17 @@ mod tests {
         fake.pointer(0x2_0FC0, 0);
         fake.pointer(INSTANCE_SLOT, 0);
         let reader = Reader::new(fake, BASE).unwrap();
-        assert_eq!(reader.rating(), Ok(None));
+        assert_eq!(reader.rating(false), Ok(None));
         assert_eq!(reader.players(), Ok(Vec::new()));
+    }
+
+    #[test]
+    #[ignore = "needs a running game"]
+    fn reads_both_ratings_of_the_running_game() {
+        let reader = GameProcess::attach(GameProcess::id().unwrap()).unwrap();
+        for duos in [false, true] {
+            println!("duos {duos}: {:?}", reader.rating(duos));
+        }
     }
 
     #[test]
@@ -424,7 +443,7 @@ mod tests {
             let mut fake = complete.clone();
             fake.0.remove(address);
             if let Ok(reader) = Reader::new(fake, BASE) {
-                let _ = (reader.rating(), reader.players());
+                let _ = (reader.rating(false), reader.rating(true), reader.players());
             }
         }
     }

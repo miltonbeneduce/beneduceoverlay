@@ -9941,3 +9941,75 @@ fn patron_gatherer_mission_triggers_when_mid_combat_summons_fill_warband() {
         sim_done.wins, sim_done.ties, sim_done.losses
     );
 }
+
+/// Local change.
+#[test]
+fn a_board_that_fights_again_keeps_its_order_of_attack() {
+    let minion = |attack: i32| Minion {
+        attack,
+        health: 1,
+        tier: 1,
+        ..Minion::default()
+    };
+    let next = |attacked: u8| {
+        let scenario = Scenario {
+            friendly: crate::Warband {
+                tavern_tier: 1,
+                hero_health: 20,
+                minions: vec![minion(9), minion(1)],
+                attacked,
+                ..Default::default()
+            },
+            opponent: crate::Warband {
+                tavern_tier: 1,
+                hero_health: 20,
+                minions: vec![Minion {
+                    health: 9,
+                    ..minion(0)
+                }],
+                ..Default::default()
+            },
+            damage_cap: None,
+        };
+        let combat = Combat::from_scenario(&scenario).unwrap();
+        combat.boards[0].next_attacker
+    };
+    assert_eq!([0, 1, 2].map(next), [0, 1, 0]);
+}
+
+/// Local change.
+#[test]
+fn yshaarj_from_an_earlier_fight_does_not_bring_back_itself() {
+    let yshaarj = Minion {
+        attack: 5,
+        health: 5,
+        tier: 1,
+        tribes: vec![Tribe::Aberration],
+        deathrattle: crate::rules::deathrattle("BGFYM_011"),
+        ..Minion::default()
+    };
+    let board = |minions| crate::Warband {
+        tavern_tier: 1,
+        hero_health: 20,
+        minions,
+        ..Default::default()
+    };
+    let scenario = Scenario {
+        friendly: board(vec![yshaarj]),
+        opponent: board(vec![Minion {
+            attack: 5,
+            health: 6,
+            tier: 1,
+            ..Minion::default()
+        }]),
+        damage_cap: None,
+    };
+    let combat = Combat::from_scenario(&scenario).unwrap();
+    assert_eq!(
+        combat.boards[0].slots[0].deity(),
+        Some((DeityKind::YShaarj, false))
+    );
+    // Both hit for 5: Y'Shaarj dies and stays dead, the other one is left.
+    let result = combat.run(&mut test_random(), Some(0)).unwrap();
+    assert!(result < 0, "{result}");
+}

@@ -2,13 +2,19 @@
 
 use crate::{
     Shared,
+    feedback::Feedback,
     pictures::{LARGE, Pictures, RATIO, SMALL},
     theme::{
         self, BACKGROUND, DOWN, EVEN, LINE, MUTED, TEXT, UP, muted, sign, strong, strong_font,
     },
     trial::Trial,
 };
-use bo_core::{game::SeenMinion, table::Deity, totals::Totals, tribe::Tribe};
+use bo_core::{
+    game::{FightId, SeenMinion},
+    table::Deity,
+    totals::Totals,
+    tribe::Tribe,
+};
 use bo_data::{
     comps::display_name,
     odds::{Odds, percent},
@@ -24,28 +30,84 @@ pub struct Review {
     /// The open match and its fights.
     open: Option<(i64, Vec<Round>)>,
     turn: usize,
-    /// The fight that is shown, to try another order in it. `None` inside if it was not kept.
-    trial: Option<(u32, Option<Trial>)>,
+    /// The fight that is shown, to try another order in it. `None` inside if that is impossible.
+    trial: Option<(FightId, Option<Trial>)>,
+    filter: Filter,
+    feedback: Feedback,
+}
+
+/// Which matches are listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Filter {
+    #[default]
+    All,
+    Favorites,
+    Solo,
+    Duos,
+}
+
+impl Filter {
+    fn shows(self, game: &Game) -> bool {
+        match self {
+            Self::All => true,
+            Self::Favorites => game.favorite,
+            Self::Solo => !game.duos,
+            Self::Duos => game.duos,
+        }
+    }
 }
 
 /// How likely the result of this fight was.
 fn chance(round: &Round) -> Option<String> {
-    let (odds, damage) = (round.odds.as_ref()?, round.damage?);
+    let (odds, result) = (round.odds.as_ref()?, round.result?);
     let sure = odds.unsure.is_empty();
-    sure.then(|| format!("a {} chance", percent(odds.chance_of(damage))))
+    sure.then(|| format!("a {} chance", percent(odds.chance_of(result))))
 }
 
-fn result(damage: Option<i16>) -> (String, Color32) {
-    match damage {
-        None => ("unknown".into(), MUTED),
-        Some(0) => ("Tie".into(), TEXT),
-        Some(damage) if damage > 0 => (format!("Won, dealt {damage}"), UP),
-        Some(damage) => (format!("Lost, took {}", -damage), DOWN),
-    }
+/// Who won, in Duos also the whole round once its last fight is over.
+fn result(round: &Round, duos: bool) -> (String, Color32) {
+    let color = match round.result {
+        Some(1..) => UP,
+        Some(0) => TEXT,
+        Some(_) => DOWN,
+        None => MUTED,
+    };
+    let word = match round.result {
+        Some(1..) => "Won",
+        Some(0) => "Tie",
+        Some(_) => "Lost",
+        None => "Unknown",
+    };
+    let text = match round.damage {
+        None => word.to_owned(),
+        Some(0) if duos => format!("{word}  ·  round tied"),
+        Some(damage) if duos && damage > 0 => format!("{word}  ·  round won by {damage}"),
+        Some(damage) if duos => format!("{word}  ·  round lost by {}", -damage),
+        Some(0) => word.to_owned(),
+        Some(damage) if damage > 0 => format!("{word}, dealt {damage}"),
+        Some(damage) => format!("{word}, took {}", -damage),
+    };
+    (text, color)
+}
+
+/// Whether nobody could step in after this fight. Before that, its damage means nothing.
+fn deciding(rounds: &[Round], index: usize) -> bool {
+    let now = &rounds[index];
+    let mut before = rounds[..index]
+        .iter()
+        .filter(|old| old.round == now.round)
+        .map(|old| (old.partner != now.partner, old.opponent != now.opponent));
+    before.clone().any(|(own, _)| own) && before.any(|(_, other)| other)
 }
 
 impl Review {
-    pub fn show(&mut self, ui: &mut Ui, shared: &Shared, pictures: &mut Pictures, accent: Color32) {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        shared: &mut Shared,
+        pictures: &mut Pictures,
+        accent: Color32,
+    ) {
         if shared.games.is_empty() {
             ui.add_space(20.0);
             ui.label("No matches yet. They appear here after your next one.");
@@ -54,21 +116,31 @@ impl Review {
         if self.open.is_none() {
             self.open(&shared.games[0], shared, pictures);
         }
+        // Saved at the end, because the list is in use until then.
+        let mut star = None;
         egui::Panel::left("games")
             .resizable(false)
             .exact_size(262.0)
-            .frame(egui::Frame::new().inner_margin(egui::Margin {
-                right: 10,
-                ..Default::default()
-            }))
+            .frame(egui::Frame::new())
             .show_separator_line(false)
             .show(ui, |ui| {
+                self.filters(ui, shared);
+                theme::beside_scroll_bar(ui);
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    for game in &shared.games {
+                    let (mut empty, filter) = (true, self.filter);
+                    for game in shared.games.iter().filter(|game| filter.shows(game)) {
+                        empty = false;
                         let open = self.open.as_ref().is_some_and(|(id, _)| *id == game.id);
-                        if entry(ui, game, shared, open, accent) && !open {
+                        let (clicked, starred) = entry(ui, game, shared, open, accent);
+                        if clicked && !open {
                             self.open(game, shared, pictures);
                         }
+                        if starred {
+                            star = Some((game.id, !game.favorite));
+                        }
+                    }
+                    if empty {
+                        ui.label(muted("Click the star of a match to keep it here."));
                     }
                 });
             });
@@ -81,35 +153,44 @@ impl Review {
         egui::Panel::left("turns")
             .resizable(false)
             .exact_size(264.0)
-            .frame(egui::Frame::new().inner_margin(egui::Margin {
-                right: 10,
-                ..Default::default()
-            }))
+            .frame(egui::Frame::new())
             .show_separator_line(false)
             .show(ui, |ui| {
+                theme::beside_scroll_bar(ui);
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for (index, round) in rounds.iter().enumerate() {
-                        if turn(ui, round, shared, index == self.turn) {
+                        if turn(ui, round, game.duos, shared, index == self.turn) {
                             self.turn = index;
                         }
                     }
                 });
             });
+        let mut chosen = None;
         egui::CentralPanel::default()
             .frame(egui::Frame::new())
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    header(ui, game, shared, pictures, accent);
+                    if header(ui, game, shared, pictures, accent) {
+                        star = Some((game.id, !game.favorite));
+                    }
                     ui.add_space(6.0);
+                    chosen = self.feedback.show(ui, game, rounds, &shared.data, accent);
                     match rounds.get(self.turn) {
                         Some(round) => {
-                            if self.trial.as_ref().is_none_or(|old| old.0 != round.round) {
-                                let kept = shared.fight(*id, round.round);
+                            if self.trial.as_ref().is_none_or(|old| old.0 != round.id()) {
+                                // Nobody can change the order of their partner.
+                                let own = !round.partner;
+                                let kept = own.then(|| shared.fight(*id, round.id())).flatten();
                                 let trial = kept.and_then(Trial::new);
-                                self.trial = Some((round.round, trial));
+                                self.trial = Some((round.id(), trial));
                             }
+                            let shown = Shown {
+                                round,
+                                game,
+                                last: !game.duos || deciding(rounds, self.turn),
+                            };
                             let trial = self.trial.as_mut().and_then(|(_, trial)| trial.as_mut());
-                            fight(ui, round, trial, shared, pictures, accent);
+                            fight(ui, &shown, trial, shared, pictures, accent);
                         }
                         None => {
                             ui.label("No fights were recorded for this match.");
@@ -117,6 +198,36 @@ impl Review {
                     }
                 });
             });
+        // The fight behind a sentence that was clicked, in the better order if there is one.
+        if let Some(finding) = chosen
+            && let Some(turn) = rounds.iter().position(|round| round.id() == finding.fight)
+        {
+            self.turn = turn;
+            let kept = shared
+                .fight(*id, finding.fight)
+                .filter(|_| !rounds[turn].partner);
+            let mut trial = kept.and_then(Trial::new);
+            if let (Some(trial), Some(order)) = (&mut trial, &finding.order) {
+                trial.arrange(order);
+            }
+            self.trial = Some((finding.fight, trial));
+        }
+        if let Some((id, favorite)) = star {
+            shared.set_favorite(id, favorite);
+        }
+    }
+
+    fn filters(&mut self, ui: &mut Ui, shared: &Shared) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let modes = [(Filter::Solo, "Solo"), (Filter::Duos, "Duos")];
+            let modes = modes.into_iter().filter(|_| shared.both_modes());
+            let always = [(Filter::All, "All"), (Filter::Favorites, "Favorites")];
+            for (filter, name) in always.into_iter().chain(modes) {
+                ui.selectable_value(&mut self.filter, filter, name);
+            }
+        });
+        ui.add_space(4.0);
     }
 
     fn open(&mut self, game: &Game, shared: &Shared, pictures: &mut Pictures) {
@@ -150,12 +261,18 @@ fn fitted(ui: &mut Ui, at: Rect, align: Align, text: RichText) {
     ui.add(egui::Label::new(text).truncate().selectable(false));
 }
 
-fn entry(ui: &mut Ui, game: &Game, shared: &Shared, open: bool, accent: Color32) -> bool {
-    row(ui, 44.0, open, |ui, area| {
+/// Whether the match and whether its star was clicked.
+fn entry(ui: &mut Ui, game: &Game, shared: &Shared, open: bool, accent: Color32) -> (bool, bool) {
+    let mut starred = false;
+    let clicked = row(ui, 44.0, open, |ui, area| {
         let badge = Rect::from_min_size(area.left_top() + vec2(0.0, 8.0), vec2(22.0, 20.0));
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(badge));
-        theme::place(&mut inner, game.place, accent);
-        let mut right = area.right();
+        theme::place(&mut inner, game.place, game.duos, accent);
+        let star =
+            Rect::from_center_size(pos2(area.right() - 8.0, area.center().y), vec2(18.0, 18.0));
+        let id = ui.scope_id().with(("star", game.id));
+        starred = theme::star(ui, id, star, game.favorite, accent);
+        let mut right = star.left() - 6.0;
         if let Some(change) = game.rating_change() {
             let at = pos2(right, area.center().y);
             let color = sign(change as f32);
@@ -171,12 +288,16 @@ fn entry(ui: &mut Ui, game: &Game, shared: &Shared, open: bool, accent: Color32)
         };
         let name = RichText::new(shared.hero(&game.hero));
         fitted(ui, text(0.0), Align::Min, name);
-        let when: String = game.ended.chars().take(16).collect();
+        let mut when: String = game.ended.chars().take(16).collect();
+        if game.duos {
+            when.push_str("  ·  Duos");
+        }
         fitted(ui, text(18.0), Align::Min, muted(when));
-    })
+    });
+    (clicked, starred)
 }
 
-fn turn(ui: &mut Ui, round: &Round, shared: &Shared, open: bool) -> bool {
+fn turn(ui: &mut Ui, round: &Round, duos: bool, shared: &Shared, open: bool) -> bool {
     row(ui, 52.0, open, |ui, area| {
         let line = |top: f32| {
             Rect::from_min_max(
@@ -185,13 +306,18 @@ fn turn(ui: &mut Ui, round: &Round, shared: &Shared, open: bool) -> bool {
             )
         };
         let opponent = round.opponent.as_deref().map(|hero| shared.hero(hero));
+        let side = match (duos, round.partner) {
+            (false, _) => "",
+            (true, false) => "You vs ",
+            (true, true) => "Partner vs ",
+        };
         let title = format!(
-            "{}  {}",
+            "{}  {side}{}",
             round.round,
             opponent.as_deref().unwrap_or("Unknown opponent")
         );
         fitted(ui, line(0.0), Align::Min, RichText::new(title));
-        let (text, color) = result(round.damage);
+        let (text, color) = result(round, duos);
         fitted(
             ui,
             line(17.0),
@@ -226,17 +352,40 @@ fn segments(ui: &Ui, area: Rect, odds: &Odds) {
     }
 }
 
-fn header(ui: &mut Ui, game: &Game, shared: &Shared, pictures: &mut Pictures, accent: Color32) {
+/// Returns `true` if the star was clicked.
+fn header(
+    ui: &mut Ui,
+    game: &Game,
+    shared: &Shared,
+    pictures: &mut Pictures,
+    accent: Color32,
+) -> bool {
+    let mut starred = false;
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            theme::place(ui, game.place, accent);
+            theme::place(ui, game.place, game.duos, accent);
             ui.label(strong(shared.hero(&game.hero), 18.0));
             if let Some(comp) = &game.comp {
                 ui.label(RichText::new(display_name(comp)).color(MUTED));
             }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (area, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+                let id = ui.scope_id().with("star");
+                starred = theme::star(ui, id, area, game.favorite, accent);
+                if game.favorite {
+                    ui.label(muted("Favorite"));
+                }
+            });
         });
         let mut facts = vec![format!("{} turns", game.turns)];
+        if game.duos {
+            let partner = game.partner.as_deref().map(|hero| shared.hero(hero));
+            facts.insert(
+                0,
+                partner.map_or_else(|| "Duos".into(), |hero| format!("Duos with {hero}")),
+            );
+        }
         if let Some(rating) = game.rating_after.or(game.rating) {
             facts.push(format!("{rating} MMR"));
         }
@@ -263,6 +412,7 @@ fn header(ui: &mut Ui, game: &Game, shared: &Shared, pictures: &mut Pictures, ac
             totals(ui, numbers, shared);
         }
     });
+    starred
 }
 
 /// The numbers of the whole match, side by side.
@@ -307,9 +457,17 @@ fn deity(ui: &mut Ui, deity: &Deity, shared: &Shared, pictures: &mut Pictures, a
     }
 }
 
+/// The open fight.
+struct Shown<'a> {
+    round: &'a Round,
+    game: &'a Game,
+    /// Whether nobody could step in afterwards, so its damage counts.
+    last: bool,
+}
+
 fn fight(
     ui: &mut Ui,
-    round: &Round,
+    &Shown { round, game, last }: &Shown,
     mut trial: Option<&mut Trial>,
     shared: &Shared,
     pictures: &mut Pictures,
@@ -318,8 +476,12 @@ fn fight(
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(strong(format!("Turn {}", round.round), 16.0));
-            let (text, color) = result(round.damage);
+            let mut title = format!("Turn {}", round.round);
+            if game.duos {
+                title.push_str(&format!(", fight {}", round.part));
+            }
+            ui.label(strong(title, 16.0));
+            let (text, color) = result(round, game.duos);
             ui.label(RichText::new(text).color(color));
             if let Some(chance) = chance(round) {
                 ui.label(muted(chance));
@@ -327,8 +489,8 @@ fn fight(
         });
         let changed = trial.as_ref().filter(|trial| trial.changed());
         match (changed, &round.odds) {
-            (Some(trial), _) => compare(ui, trial, shared),
-            (None, Some(odds)) => chances(ui, odds),
+            (Some(trial), _) => compare(ui, trial, last, shared),
+            (None, Some(odds)) => chances(ui, odds, last),
             (None, None) => {
                 ui.label(muted("The odds of this fight were not recorded."));
             }
@@ -347,7 +509,13 @@ fn fight(
         board(ui, &round.opposing, false, shared, pictures, accent);
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.label(strong("You", 14.0));
+            let partner = game.partner.as_deref().filter(|_| round.partner);
+            let own = match (round.partner, partner) {
+                (false, _) => "You".to_owned(),
+                (true, Some(hero)) => format!("Your partner, {}", shared.hero(hero)),
+                (true, None) => "Your partner".to_owned(),
+            };
+            ui.label(strong(own, 14.0));
             tier(ui, round.tier);
             ui.with_layout(
                 Layout::right_to_left(Align::Center),
@@ -360,8 +528,12 @@ fn fight(
                     Some(_) => {
                         ui.label(muted("What if? Drag your minions into another order."));
                     }
-                    None if round.board.len() > 1 => {
-                        ui.label(muted("This fight is too old to try another order."));
+                    None if round.board.len() > 1 && !round.partner => {
+                        ui.label(muted(if round.part > 1 {
+                            "Another order can only be tried in the first fight of a turn."
+                        } else {
+                            "The details of this fight were not kept, so its order is fixed."
+                        }));
                     }
                     None => {}
                 },
@@ -381,7 +553,7 @@ fn fight(
 const NOISE: f32 = 0.015;
 
 /// The odds with the new order beside those of the order that was played.
-fn compare(ui: &mut Ui, trial: &Trial, shared: &Shared) {
+fn compare(ui: &mut Ui, trial: &Trial, last: bool, shared: &Shared) {
     let [played, new] = trial.odds(&shared.data, ui.ctx());
     ui.horizontal(|ui| {
         ui.label(strong("With this order", 14.0));
@@ -398,7 +570,7 @@ fn compare(ui: &mut Ui, trial: &Trial, shared: &Shared) {
         }
     });
     match &new {
-        Some(Ok(odds)) => chances(ui, odds),
+        Some(Ok(odds)) => chances(ui, odds, last),
         Some(Err(error)) => {
             ui.label(muted(format!("This fight cannot be simulated: {error}")));
         }
@@ -408,7 +580,8 @@ fn compare(ui: &mut Ui, trial: &Trial, shared: &Shared) {
     }
 }
 
-fn chances(ui: &mut Ui, odds: &Odds) {
+/// `last` is false if somebody could step in, and then the damage of this fight means nothing.
+fn chances(ui: &mut Ui, odds: &Odds, last: bool) {
     let size = vec2(ui.available_width(), 8.0);
     let (area, _) = ui.allocate_exact_size(size, Sense::hover());
     segments(ui, area, odds);
@@ -436,6 +609,9 @@ fn chances(ui: &mut Ui, odds: &Odds) {
     }
     if odds.die > 0.0 {
         facts.push(format!("{:.1}% to be defeated", odds.die * 100.0));
+    }
+    if !last {
+        facts = vec!["Only for these two boards. A partner could still step in.".into()];
     }
     ui.label(muted(facts.join("  ·  ")));
     if !odds.unsure.is_empty() {
@@ -577,16 +753,7 @@ mod tests {
 
     #[test]
     fn a_chance_needs_odds_and_a_result() {
-        let mut round = Round {
-            round: 3,
-            damage: Some(5),
-            opponent: None,
-            tier: None,
-            opponent_tier: None,
-            board: Vec::new(),
-            opposing: Vec::new(),
-            odds: None,
-        };
+        let mut round = round();
         assert_eq!(chance(&round), None);
         round.odds = Some(Odds {
             win: 0.5,
@@ -597,6 +764,54 @@ mod tests {
         assert_eq!(chance(&round).as_deref(), Some("a 50% chance"));
         round.odds.as_mut().unwrap().unsure.push("Card".into());
         assert_eq!(chance(&round), None);
-        assert_eq!(result(Some(-7)).0, "Lost, took 7");
+        (round.result, round.damage) = (Some(-1), Some(-7));
+        assert_eq!(result(&round, false).0, "Lost, took 7");
+    }
+
+    fn round() -> Round {
+        Round {
+            round: 3,
+            part: 1,
+            partner: false,
+            result: Some(1),
+            damage: Some(5),
+            opponent: None,
+            tier: None,
+            opponent_tier: None,
+            board: Vec::new(),
+            opposing: Vec::new(),
+            odds: None,
+        }
+    }
+
+    #[test]
+    fn a_round_of_duos_ends_with_its_last_fight() {
+        let mut rounds = vec![round(), round(), round()];
+        let sides = [(false, "A"), (true, "A"), (true, "B")];
+        for (round, (partner, opponent)) in rounds.iter_mut().zip(sides) {
+            round.partner = partner;
+            round.opponent = Some(opponent.into());
+        }
+        (rounds[0].result, rounds[0].damage) = (Some(-1), None);
+        assert_eq!(result(&rounds[0], true).0, "Lost");
+        (rounds[2].result, rounds[2].damage) = (Some(0), Some(-3));
+        assert_eq!(result(&rounds[2], true).0, "Tie  ·  round lost by 3");
+        let last: Vec<_> = (0..3).map(|index| deciding(&rounds, index)).collect();
+        assert_eq!(last, [false, false, true]);
+        // A new turn starts over.
+        rounds[2].round = 4;
+        assert!(!deciding(&rounds, 2));
+    }
+
+    #[test]
+    fn the_list_can_be_filtered() {
+        let mut game = crate::tests::game("A", 1);
+        let shows = |game: &Game| {
+            [Filter::All, Filter::Favorites, Filter::Solo, Filter::Duos]
+                .map(|filter| filter.shows(game))
+        };
+        assert_eq!(shows(&game), [true, false, true, false]);
+        (game.favorite, game.duos) = (true, true);
+        assert_eq!(shows(&game), [true, true, false, true]);
     }
 }

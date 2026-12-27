@@ -58,6 +58,15 @@ impl Trial {
         self.order.sort_unstable();
     }
 
+    /// Shows another order: old indexes from left to right.
+    pub fn arrange(&mut self, order: &[usize]) {
+        let mut sorted = order.to_vec();
+        sorted.sort_unstable();
+        if sorted.iter().copied().eq(0..self.minions.len()) {
+            self.order = order.to_vec();
+        }
+    }
+
     /// Moves the minion at `from` so that it ends up at `to`.
     pub fn shift(&mut self, from: usize, to: usize) {
         if from < self.order.len() && to < self.order.len() {
@@ -136,6 +145,12 @@ mod tests {
             (cards(&trial).as_str(), trial.changed()),
             ("M0M1M2M3", false)
         );
+        trial.arrange(&[1, 0, 3, 2]);
+        assert_eq!(cards(&trial), "M1M0M3M2");
+        // Not an order of these minions.
+        trial.arrange(&[1, 1, 3, 2]);
+        trial.arrange(&[1, 0]);
+        assert_eq!(cards(&trial), "M1M0M3M2");
         assert!(Trial::new(fight(1)).is_none());
         // Nothing can be simulated before the cards are loaded.
         assert_eq!(

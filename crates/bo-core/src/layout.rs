@@ -144,8 +144,8 @@ pub fn board_scale(game: Rect) -> f32 {
     game.height as f32 / 1080.0
 }
 
-/// The place on the leaderboard under the mouse, from 1 to 8.
-pub fn leaderboard_place(game: Rect, mouse: (i32, i32)) -> Option<u8> {
+/// The portrait on the leaderboard under the mouse, from 1 to 8.
+pub fn leaderboard_portrait(game: Rect, mouse: (i32, i32)) -> Option<u8> {
     let scale = board_scale(game);
     let x = ((mouse.0 - game.x) as f32 - game.width as f32 / 2.0) / scale;
     let y = ((mouse.1 - game.y) as f32 / scale - LEADERBOARD_TOP) / LEADERBOARD_PITCH;
@@ -166,11 +166,11 @@ pub fn labels(game: Rect, size: (i32, i32)) -> Option<Rect> {
     })
 }
 
-/// Places the details of the opponent at `place` right of the leaderboard.
-pub fn opponent(game: Rect, place: u8, size: (i32, i32)) -> Rect {
+/// Places the details of the opponent with this portrait right of the leaderboard.
+pub fn opponent(game: Rect, portrait: u8, size: (i32, i32)) -> Rect {
     let scale = board_scale(game);
     let left = game.width as f32 / 2.0 - (LEADERBOARD_RIGHT - 30.0) * scale;
-    let tile = LEADERBOARD_TOP + LEADERBOARD_PITCH * f32::from(place.saturating_sub(1));
+    let tile = LEADERBOARD_TOP + LEADERBOARD_PITCH * f32::from(portrait.saturating_sub(1));
     let lowest = game.height - size.1 - (8.0 * scale).round() as i32;
     Rect {
         x: game.x + left.round() as i32,
@@ -235,14 +235,14 @@ mod tests {
             height,
         };
         let full = game(0, 1920, 1080);
-        assert_eq!(leaderboard_place(full, (290, 200)), Some(1));
-        assert_eq!(leaderboard_place(full, (290, 900)), Some(8));
+        assert_eq!(leaderboard_portrait(full, (290, 200)), Some(1));
+        assert_eq!(leaderboard_portrait(full, (290, 900)), Some(8));
         for outside in [(290, 100), (290, 1000), (100, 200), (500, 200)] {
-            assert_eq!(leaderboard_place(full, outside), None);
+            assert_eq!(leaderboard_portrait(full, outside), None);
         }
         // Twice the size on a second screen.
         let second = game(1920, 3840, 2160);
-        assert_eq!(leaderboard_place(second, (1920 + 580, 400)), Some(1));
+        assert_eq!(leaderboard_portrait(second, (1920 + 580, 400)), Some(1));
 
         let (left, size) = (labels(full, (112, 774)).unwrap(), (800, 300));
         assert!(left.x > 0 && left.x + left.width < 224);

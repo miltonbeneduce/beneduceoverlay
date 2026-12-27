@@ -14,7 +14,7 @@ use crate::{
     pictures::{Pictures, User},
     profile::Profile,
     ratings::Ratings,
-    recap::{Photo, Recap},
+    recap::{Coach, Photo, Recap},
     session::Session,
     source::{self, Latest, Shared},
     stats::Stats,
@@ -108,6 +108,7 @@ struct App {
     simulator: Simulator,
     session: Slot<Session>,
     recap: Slot<Recap>,
+    coach: Coach,
     ratings: Slot<Ratings>,
     /// The match that was seen running, and has no picture yet.
     running: Option<u64>,
@@ -255,6 +256,7 @@ pub fn run(options: Options) -> Result<()> {
         simulator: Simulator::new(wake),
         session: Slot::new(false)?,
         recap: Slot::new(false)?,
+        coach: Coach::new(),
         ratings: Slot::new(false)?,
         running: None,
         history,
@@ -579,13 +581,16 @@ impl App {
             self.odds.panel.hide();
         }
         let painter = &self.painter;
+        // Between matches, what was played last.
+        let duos = self.history.duos();
         let session = Session::new(
             stage,
             latest.on_screen,
             &self.settings,
             &data.cards,
             &session,
-            self.profile.rating(),
+            duos,
+            self.profile.rating(duos),
             scale,
         );
         let no_session = session.is_none();
@@ -602,6 +607,7 @@ impl App {
                 latest.on_screen,
                 &self.settings,
                 &data.cards,
+                &self.coach.findings(latest.view.id),
                 scale,
             ),
             |content| content.draw(painter),
@@ -614,7 +620,7 @@ impl App {
             |content| content.draw(painter),
             |size| layout::counters(game.area, size, scale),
         )?;
-        let odds = |round| self.simulator.odds(&latest.view, round);
+        let odds = |fight| self.simulator.odds(&latest.view, fight);
         self.odds.update(
             OddsPanel::new(&latest.view, stage, &self.settings, odds, scale),
             |content| content.draw(painter),
@@ -643,7 +649,7 @@ impl App {
                 stage,
                 &self.settings,
                 self.profile.lobby(&latest.view),
-                self.profile.rating(),
+                self.profile.rating(latest.view.duos),
                 scale,
             ),
             |content| content.draw(painter),
@@ -653,7 +659,10 @@ impl App {
         self.show_browser(&latest.view, stage, &data.cards, &lobby, game, scale)?;
         self.show_table(&latest.view, stage, game, scale)?;
         let painter = &self.painter;
-        let own = |hero: &str| self.history.hero(hero).map(|own| (own.games, own.place));
+        let own = |hero: &str| {
+            let own = self.history.hero(hero, latest.view.duos)?;
+            Some((own.games, own.place))
+        };
         self.heroes.update(
             Heroes::new(
                 &latest.view,
@@ -675,7 +684,8 @@ impl App {
         let room = layout::comps_room(game.area, scale);
         let mouse = self.mouse_in(&self.comps.panel);
         // The browser opens at the same place.
-        let comps = Comps::new(stage, &self.settings, &data, &lobby, scale, room)
+        let duos = latest.view.duos;
+        let comps = Comps::new(stage, &self.settings, &data, &lobby, duos, scale, room)
             .filter(|_| !self.browser.panel.is_visible())
             .map(|comps| {
                 comps
@@ -774,7 +784,10 @@ impl App {
         let room = layout::comps_room(game.area, scale);
         let browser = open.and_then(|open| {
             let settings = &self.settings;
-            Browser::new(stage, settings, cards, lobby, open, typing, scale, room)
+            let duos = view.duos;
+            Browser::new(
+                stage, settings, cards, lobby, duos, open, typing, scale, room,
+            )
         });
         let mut load = |cards| self.pictures.get(User::Browser, cards);
         let browser = match browser {
@@ -881,7 +894,8 @@ impl App {
     ) -> Arc<Vec<bo_store::Game>> {
         if !self.replaying && self.settings.read_rating == Some(true) && self.game_seen.is_some() {
             self.profile.follow(&latest.view, stage);
-            self.profile.load_ranks(latest.region.as_deref());
+            let region = latest.region.as_deref();
+            self.profile.load_ranks(region, latest.view.duos);
         }
         let target = self.hwnd.0 as isize;
         self.history.import(data, move || post(target, WM_UPDATE));
@@ -892,10 +906,19 @@ impl App {
             &now,
             lobby,
             data,
-            |round| Some((*self.simulator.odds(&latest.view, round)??).clone()),
-            self.profile.rating(),
+            |fight| Some((*self.simulator.odds(&latest.view, fight)??).clone()),
+            |duos| self.profile.rating(duos),
             self.profile.settling(),
         );
+        if stage == Stage::GameOver
+            && self.settings.panels.feedback
+            && let Some(game) = &latest.view.finished
+        {
+            let odds = |fight| Some((*self.simulator.odds(&latest.view, fight)??).clone());
+            let wake = move || post(target, WM_UPDATE);
+            let id = latest.view.id;
+            self.coach.follow(id, game, odds, data, wake);
+        }
         self.photograph(&latest.view, stage, &now, data);
         self.history.session(&now)
     }
@@ -942,15 +965,24 @@ impl App {
             |size| layout::labels(game.area, size).unwrap_or_default(),
         )?;
         // The leaderboard belongs to the game, so its portraits get no window of their own.
-        let place = window::mouse()
+        let portrait = window::mouse()
             .filter(|_| game.foreground)
-            .and_then(|mouse| layout::leaderboard_place(game.area, mouse));
+            .and_then(|mouse| layout::leaderboard_portrait(game.area, mouse));
         let load = |cards| self.pictures.get(User::Opponent, cards);
         let rank = |seat| self.profile.rank(view, seat);
         self.opponent.update(
-            Details::new(view, stage, &self.settings, cards, place, rank, load, scale),
+            Details::new(
+                view,
+                stage,
+                &self.settings,
+                cards,
+                portrait,
+                rank,
+                load,
+                scale,
+            ),
             |content| content.draw(painter),
-            |size| layout::opponent(game.area, place.unwrap_or(1), size),
+            |size| layout::opponent(game.area, portrait.unwrap_or(1), size),
         )
     }
 

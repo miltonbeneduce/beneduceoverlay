@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod chart;
+mod feedback;
 mod history;
 mod logo;
 mod pictures;
@@ -12,10 +13,9 @@ mod theme;
 mod trial;
 
 use anyhow::Context as _;
-use bo_core::game::Fight;
+use bo_core::game::{Fight, FightId};
 use bo_data::{
     Bracket,
-    cards::base_hero,
     store::{Data, Store as Cache},
 };
 use bo_store::{Game, Round, Store, default_path};
@@ -49,12 +49,13 @@ struct Shared {
     /// Newest first.
     games: Vec<Game>,
     data: Arc<Data>,
+    /// Shown above every page.
+    problem: Option<String>,
 }
 
 impl Shared {
     fn hero(&self, id: &str) -> String {
-        let hero = self.data.cards.get(base_hero(id));
-        hero.map_or_else(|| "Unknown hero".into(), |hero| hero.name.clone())
+        self.data.cards.hero_name(id)
     }
 
     fn rounds(&self, game: i64) -> Vec<Round> {
@@ -69,8 +70,31 @@ impl Shared {
         }
     }
 
-    fn fight(&self, game: i64, round: u32) -> Option<Fight> {
-        let fight = self.store.as_ref()?.fight(game, round);
+    /// Whether there are matches of both Solo and Duos.
+    fn both_modes(&self) -> bool {
+        let duos = |game: &Game| game.duos;
+        self.games.iter().any(duos) && !self.games.iter().all(duos)
+    }
+
+    fn set_favorite(&mut self, id: i64, favorite: bool) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        match store.set_favorite(id, favorite) {
+            Ok(()) => {
+                for game in self.games.iter_mut().filter(|game| game.id == id) {
+                    game.favorite = favorite;
+                }
+                self.problem = None;
+            }
+            Err(error) => {
+                self.problem = Some(format!("The favorite was not saved: {error:#}"));
+            }
+        }
+    }
+
+    fn fight(&self, game: i64, fight: FightId) -> Option<Fight> {
+        let fight = self.store.as_ref()?.fight(game, fight);
         fight.unwrap_or_else(|error| {
             eprintln!("{error:#}");
             None
@@ -91,12 +115,11 @@ struct App {
     shared: Shared,
     loaded: Arc<Mutex<Option<Arc<Data>>>>,
     refreshed: Option<Instant>,
-    range: history::Range,
+    history: history::History,
     review: review::Review,
     settings: settings::File,
     pictures: Pictures,
     logo: logo::Logo,
-    problem: Option<String>,
     accent: Option<egui::Color32>,
     #[cfg(debug_assertions)]
     shots: shots::Shots,
@@ -133,16 +156,16 @@ impl App {
             page: Page::default(),
             shared: Shared {
                 store,
+                problem,
                 ..Default::default()
             },
             loaded,
             refreshed: None,
-            range: history::Range::default(),
+            history: history::History::default(),
             review: review::Review::default(),
             settings,
             pictures: Pictures::new(ctx.clone()),
             logo: logo::Logo::default(),
-            problem,
             accent: None,
             #[cfg(debug_assertions)]
             shots: shots::Shots::from_args(),
@@ -163,7 +186,9 @@ impl App {
         if let Some(store) = &self.shared.store {
             match store.games(u32::MAX) {
                 Ok(games) => self.shared.games = games,
-                Err(error) => self.problem = Some(format!("The history cannot be read: {error:#}")),
+                Err(error) => {
+                    self.shared.problem = Some(format!("The history cannot be read: {error:#}"));
+                }
             }
         }
     }
@@ -211,14 +236,14 @@ impl eframe::App for App {
                 self.logo.show(ui, accent);
             });
             ui.add_space(8.0);
-            if let Some(problem) = &self.problem {
+            if let Some(problem) = &self.shared.problem {
                 ui.label(problem);
             }
             match self.page {
-                Page::History => history::show(ui, &self.shared, &mut self.range, accent),
+                Page::History => self.history.show(ui, &self.shared, accent),
                 Page::Review => {
                     self.review
-                        .show(ui, &self.shared, &mut self.pictures, accent);
+                        .show(ui, &mut self.shared, &mut self.pictures, accent);
                 }
                 Page::Settings => self.settings.show(ui),
             }
@@ -362,7 +387,28 @@ mod tests {
             luck: None,
             deity: None,
             totals: None,
+            favorite: false,
+            duos: false,
+            partner: None,
         }
+    }
+
+    #[test]
+    fn a_favorite_is_saved_and_shown_right_away() {
+        let mut shared = Shared {
+            games: vec![game("A", 1)],
+            ..Default::default()
+        };
+        // Without a file nothing can be saved, so nothing may look saved.
+        shared.set_favorite(1, true);
+        assert!(!shared.games[0].favorite && !shared.both_modes());
+        let folder = tempfile::tempdir().unwrap();
+        shared.store = Some(Store::open(&folder.path().join("history.db")).unwrap());
+        shared.set_favorite(1, true);
+        assert!(shared.games[0].favorite && shared.problem.is_none());
+        shared.games.push(game("B", 2));
+        shared.games[1].duos = true;
+        assert!(shared.both_modes());
     }
 
     #[test]

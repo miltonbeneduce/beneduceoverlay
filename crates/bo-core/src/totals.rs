@@ -53,6 +53,7 @@ impl Totals {
                 .into(),
             biggest: rounds
                 .iter()
+                .filter(|round| !round.partner)
                 .flat_map(|round| &round.board)
                 .max_by_key(|minion| i64::from(minion.attack) + i64::from(minion.health))
                 .cloned(),
@@ -121,6 +122,9 @@ mod tests {
         };
         let round = |damage, board| Round {
             round: 1,
+            part: 1,
+            partner: false,
+            result: None,
             damage,
             opponent: None,
             tier: None,

@@ -24,44 +24,41 @@ fn main() {
                 continue;
             }
             let view = game.view();
-            if let Some(fight) = &view.fight
-                && !results.contains_key(&(view.id, fight.0.round))
-            {
-                let started = Instant::now();
-                let odds = odds::simulate(&fight.0, &data.sim_cards);
-                results.insert(
-                    (view.id, fight.0.round),
-                    (odds, fight.0.clone(), started.elapsed()),
-                );
+            for fight in view.fights.iter() {
+                results.entry((view.id, fight.id)).or_insert_with(|| {
+                    let started = Instant::now();
+                    let odds = odds::simulate(&fight.fight.0, &data.sim_cards);
+                    (odds, fight.clone(), started.elapsed())
+                });
             }
             for outcome in view.outcomes.iter() {
                 assert!(
-                    view.stage == Stage::GameOver || outcome.round < view.turn,
+                    view.stage == Stage::GameOver || outcome.fight.0 < view.turn,
                     "revealed early"
                 );
-                let Some((odds, fight, time)) = results.get_mut(&(view.id, outcome.round)) else {
+                let Some((odds, fight, time)) = results.get_mut(&(view.id, outcome.fight)) else {
                     continue;
                 };
                 let Ok(result) = std::mem::replace(odds, Err(anyhow::anyhow!("printed"))) else {
                     continue;
                 };
-                if outcome.round == 1 {
+                if outcome.fight == (1, 1) {
                     println!("== match {}", view.match_number);
                 }
-                let hit =
-                    [1, 0, -1].map(|sign| f32::from(u8::from(outcome.damage.signum() == sign)));
+                let hit = [1, 0, -1].map(|sign| f32::from(u8::from(outcome.result == sign)));
                 score += [result.win, result.tie, result.loss]
                     .iter()
                     .zip(hit)
                     .map(|(p, hit)| (p - hit).powi(2) / 3.0)
                     .sum::<f32>();
                 count += 1;
-                impossible += i32::from(result.chance_of(outcome.damage) == 0.0);
+                impossible += i32::from(result.chance_of(outcome.result) == 0.0);
                 unsure += i32::from(!result.unsure.is_empty());
                 println!(
-                    "{} r{:>2} W{:5.1} T{:5.1} L{:5.1} lethal{:5.1} death{:5.1} dealt {:.1} taken {:.1} real Some({}) {time:.0?} ghost {} {:?}",
-                    &fight.clock[..8],
-                    fight.round,
+                    "{} r{:>2}.{} W{:5.1} T{:5.1} L{:5.1} lethal{:5.1} death{:5.1} dealt {:.1} taken {:.1} real {} {:?} {time:.0?} ghost {} {} {:?}",
+                    &fight.fight.0.clock[..8],
+                    fight.id.0,
+                    fight.id.1,
                     result.win * 100.0,
                     result.tie * 100.0,
                     result.loss * 100.0,
@@ -69,8 +66,10 @@ fn main() {
                     result.die * 100.0,
                     result.dealt,
                     result.taken,
+                    outcome.result,
                     outcome.damage,
-                    observed::is_ghost(fight),
+                    observed::is_ghost(&fight.fight.0),
+                    if fight.deciding { "deciding" } else { "" },
                     result.unsure
                 );
             }

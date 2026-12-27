@@ -5,7 +5,7 @@ use crate::{Extra, Store};
 use anyhow::{Context, Result};
 use bo_core::{
     clock::line_clock_ms,
-    game::{Finished, Game},
+    game::{FightId, Finished, Game},
     scene::sessions,
 };
 use bo_data::{
@@ -52,24 +52,23 @@ fn import_log(store: &mut Store, path: &Path, session: &str, data: &Data) -> Res
     let started = Start::parse(session).context("unusual log folder name")?;
     let mut reader = BufReader::with_capacity(1 << 18, File::open(path)?);
     let (mut game, mut line) = (Game::default(), Vec::new());
-    let mut odds: BTreeMap<u32, Odds> = BTreeMap::new();
-    let (mut simulated, mut saved, mut clock) = (None, None, 0);
+    let mut odds: BTreeMap<FightId, Odds> = BTreeMap::new();
+    let (mut playing, mut simulated, mut saved, mut clock) = (0, (0, 0), None, 0);
     while reader.read_until(b'\n', &mut line)? > 0 {
         let text = line.trim_ascii_end();
         clock = line_clock_ms(text).unwrap_or(clock);
         if game.ingest(text) {
             let view = game.view();
-            if let Some(fight) = &view.fight
-                && simulated != Some((view.id, fight.0.round))
-            {
-                if simulated.is_some_and(|(id, _)| id != view.id) {
-                    odds.clear();
-                }
-                simulated = Some((view.id, fight.0.round));
-                if let Ok(result) = odds::simulate(&fight.0, &data.sim_cards) {
-                    odds.insert(fight.0.round, result);
+            if playing != view.id {
+                (playing, simulated) = (view.id, (0, 0));
+                odds.clear();
+            }
+            for fight in view.fights.iter().filter(|fight| fight.id > simulated) {
+                if let Ok(result) = odds::simulate(&fight.fight.0, &data.sim_cards) {
+                    odds.insert(fight.id, result);
                 }
             }
+            simulated = view.fights.last().map_or(simulated, |fight| fight.id);
             if let Some(finished) = &view.finished
                 && saved != Some(view.id)
             {
@@ -77,9 +76,9 @@ fn import_log(store: &mut Store, path: &Path, session: &str, data: &Data) -> Res
                 let extra = Extra {
                     ended: started.at(clock),
                     tribes: data.cards.lobby_from_shop(&view.shop_seen),
-                    ..summary(finished, data, |round| odds.get(&round).cloned())
+                    ..summary(finished, data, |fight| odds.get(&fight).cloned())
                 };
-                store.add(finished, &extra, |round| odds.get(&round).cloned())?;
+                store.add(finished, &extra, |fight| odds.get(&fight).cloned())?;
             }
         }
         line.clear();
@@ -88,17 +87,16 @@ fn import_log(store: &mut Store, path: &Path, session: &str, data: &Data) -> Res
 }
 
 /// The comp and luck of a finished match.
-pub fn summary(game: &Finished, data: &Data, odds: impl Fn(u32) -> Option<Odds>) -> Extra {
-    let board = game.rounds.last().map_or(&[][..], |round| &round.board);
-    let board = board.iter().map(|minion| minion.card.as_str());
+pub fn summary(game: &Finished, data: &Data, odds: impl Fn(FightId) -> Option<Odds>) -> Extra {
+    let board = game.last_board().iter().map(|own| own.card.as_str());
     let fights: Vec<_> = game
         .rounds
         .iter()
-        .filter_map(|round| Some((odds(round.round)?, round.damage?)))
+        .filter_map(|round| Some((odds((round.round, round.part))?, round.result?)))
         .collect();
     Extra {
         comp: classify(&data.comps, &data.cards, board).map(str::to_owned),
-        luck: Luck::of(fights.iter().map(|(odds, damage)| (odds, *damage))),
+        luck: Luck::of(fights.iter().map(|(odds, result)| (odds, *result))),
         ..Extra::default()
     }
 }

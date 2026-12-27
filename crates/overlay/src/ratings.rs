@@ -56,21 +56,30 @@ impl Ratings {
             .iter()
             .filter(|(seat, ..)| Some(*seat) != view.seat);
         let mut rows = Vec::new();
-        let mut unknown = 0;
-        for (_, name, rank) in others {
+        let (mut opponents, mut unknown) = (Vec::new(), 0);
+        for (seat, name, rank) in others {
+            let partner = Some(*seat) == view.partner;
             if let Some(Rank { rank, rating }) = rank {
                 // The number behind the name says nothing.
                 let name = name.split('#').next().unwrap_or(name);
-                rows.push((name.to_owned(), Some(*rank), *rating));
-            } else {
+                let name = if partner {
+                    format!("{name} (partner)")
+                } else {
+                    opponents.push(*rating);
+                    name.to_owned()
+                };
+                rows.push((name, Some(*rank), *rating));
+            } else if !partner {
                 unknown += 1;
             }
         }
-        let count = rows.len();
-        let note = if count == 0 {
+        let count = opponents.len();
+        let note = if count == 0 && !rows.is_empty() {
+            "No opponent has a public rating.".to_owned()
+        } else if count == 0 {
             format!("No public ratings here. They start at {}.", lobby.lowest)
         } else {
-            let average = rows.iter().map(|row| row.2).sum::<i32>() / count as i32;
+            let average = opponents.iter().sum::<i32>() / count as i32;
             let compared = match own - average {
                 0 => "as much as you".to_owned(),
                 more if more > 0 => format!("{more} less than you"),
@@ -83,7 +92,7 @@ impl Ratings {
             };
             format!("{of}: {average}, {compared}")
         };
-        if count > 0 {
+        if !rows.is_empty() {
             rows.push(("You".to_owned(), None, own));
             rows.sort_by_key(|row| std::cmp::Reverse(row.2));
         }
@@ -200,6 +209,16 @@ pub mod tests {
         let all: Vec<_> = (1..=8).map(|seat| (seat, 9000)).collect();
         let shown = panel(&view, Some(lobby(&all)), Some(9250)).unwrap();
         assert_eq!(shown.note, "Average: 9000, 250 less than you");
+
+        // The partner is not an opponent.
+        let mut duos = view.clone();
+        (duos.duos, duos.partner) = (true, Some(5));
+        let known = lobby(&[(1, 9000), (5, 8200)]);
+        let shown = panel(&duos, Some(known), Some(8500)).unwrap();
+        assert_eq!(shown.rows[2].0, "Player 5 (partner)");
+        assert_eq!(shown.note, "Only known rating: 9000, 500 more than you");
+        let shown = panel(&duos, Some(lobby(&[(5, 8200)])), Some(8500)).unwrap();
+        assert_eq!(shown.note, "No opponent has a public rating.");
 
         let nobody = panel(&view, Some(lobby(&[])), Some(4568)).unwrap();
         assert!(nobody.rows.is_empty() && nobody.note.ends_with("start at 8000."));

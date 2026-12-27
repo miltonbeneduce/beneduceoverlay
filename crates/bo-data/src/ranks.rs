@@ -69,18 +69,24 @@ impl Ranks {
         self.lowest
     }
 
-    /// The leaderboard of a region, for a player with this rating. `folder` keeps a copy.
-    pub fn load(folder: &Path, region: &str, rating: i32) -> Result<Self> {
+    /// The leaderboard of a region for Solo or Duos, for a player with this rating. `folder` keeps
+    /// a copy.
+    pub fn load(folder: &Path, region: &str, rating: i32, duos: bool) -> Result<Self> {
         let agent = crate::store::agent();
-        Self::load_with(folder, region, rating, PAUSE, |region, page| {
-            let url = format!("{URL}?region={region}&leaderboardId=battlegrounds&page={page}");
+        let (file, board) = if duos {
+            ("ranks-duos.json", "battlegroundsduo")
+        } else {
+            ("ranks.json", "battlegrounds")
+        };
+        Self::load_with(&folder.join(file), region, rating, PAUSE, |region, page| {
+            let url = format!("{URL}?region={region}&leaderboardId={board}&page={page}");
             let mut body = agent.get(url).call()?.into_body();
             Ok(serde_json::from_reader(body.as_reader())?)
         })
     }
 
     fn load_with(
-        folder: &Path,
+        file: &Path,
         region: &str,
         rating: i32,
         pause: Duration,
@@ -91,8 +97,7 @@ impl Ranks {
             // Korea, Taiwan and Southeast Asia share one server.
             _ => "AP",
         };
-        let file = folder.join("ranks.json");
-        let stored: Option<Self> = fs::read(&file)
+        let stored: Option<Self> = fs::read(file)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok());
         let in_reach = |lowest: i32| rating + REACH >= lowest;
@@ -146,7 +151,7 @@ impl Ranks {
                 .filter_map(|(name, rank)| Some((name, rank?)))
                 .collect(),
         };
-        replace(&file, &serde_json::to_vec(&ranks)?)?;
+        replace(file, &serde_json::to_vec(&ranks)?)?;
         Ok(ranks)
     }
 }
@@ -186,7 +191,8 @@ mod tests {
                 asked.set(asked.get() + 1);
                 Ok(page(number))
             };
-            let ranks = Ranks::load_with(folder.path(), "KR", rating, Duration::ZERO, ask).unwrap();
+            let file = folder.path().join("ranks.json");
+            let ranks = Ranks::load_with(&file, "KR", rating, Duration::ZERO, ask).unwrap();
             (ranks, asked.get())
         };
         // The weakest on the list has 10,000.

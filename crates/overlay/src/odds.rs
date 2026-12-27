@@ -5,7 +5,7 @@ use anyhow::Result;
 use bg_card_db::Card;
 use bg_state_engine::Combat;
 use bo_core::{
-    game::{MatchView, Outcome, Stage},
+    game::{FightId, MatchView, Outcome, Stage},
     layout::Rect,
     settings::Settings,
 };
@@ -27,13 +27,11 @@ pub const UP: Color = [0.45, 0.78, 0.56, 1.0];
 pub const DOWN: Color = [0.90, 0.48, 0.45, 1.0];
 const WARNING: Color = [1.0, 0.72, 0.30, 1.0];
 
-/// Match and round.
-type FightId = (u64, u32);
-/// `None` when the fight could not be simulated.
-type Results = BTreeMap<FightId, Option<Arc<Odds>>>;
+/// By match and fight. `None` when the fight could not be simulated.
+type Results = BTreeMap<(u64, FightId), Option<Arc<Odds>>>;
 
 struct Request {
-    fight: FightId,
+    fight: (u64, FightId),
     combat: Arc<Combat>,
     cards: Arc<Vec<Card>>,
 }
@@ -42,7 +40,8 @@ struct Request {
 pub struct Simulator {
     requests: Sender<Request>,
     results: Arc<Mutex<Results>>,
-    asked: Option<FightId>,
+    /// The match and round that were followed last, and how many of its fights were asked for.
+    asked: Option<(u64, u32, usize)>,
 }
 
 fn lock(results: &Mutex<Results>) -> MutexGuard<'_, Results> {
@@ -69,31 +68,37 @@ impl Simulator {
         }
     }
 
-    /// Starts simulating the latest fight, once.
+    /// Starts simulating every fight of the latest round, once.
     pub fn follow(&mut self, view: &MatchView, cards: &Arc<Vec<Card>>) {
-        let Some(fight) = &view.fight else {
+        let Some(first) = view.fights.first() else {
             return;
         };
-        let id = (view.id, fight.0.round);
         // The cards may still be loading.
-        if self.asked == Some(id) || cards.is_empty() {
+        if cards.is_empty() {
             return;
         }
-        if self.asked.is_some_and(|(game, _)| game != view.id) {
+        let round = first.id.0;
+        if self.asked.is_some_and(|(game, ..)| game != view.id) {
             lock(&self.results).retain(|(game, _), _| *game == view.id);
         }
-        self.asked = Some(id);
-        // Fails only if the thread is gone, and then the panel keeps saying so.
-        let _ = self.requests.send(Request {
-            fight: id,
-            combat: fight.0.clone(),
-            cards: cards.clone(),
-        });
+        let known = self
+            .asked
+            .filter(|asked| (asked.0, asked.1) == (view.id, round));
+        let known = known.map_or(0, |(.., count)| count);
+        for fight in view.fights.iter().skip(known) {
+            // Fails only if the thread is gone, and then the panel keeps saying so.
+            let _ = self.requests.send(Request {
+                fight: (view.id, fight.id),
+                combat: fight.fight.0.clone(),
+                cards: cards.clone(),
+            });
+        }
+        self.asked = Some((view.id, round, view.fights.len()));
     }
 
     /// `None` while the simulation runs, `Some(None)` when it failed.
-    pub fn odds(&self, view: &MatchView, round: u32) -> Option<Option<Arc<Odds>>> {
-        lock(&self.results).get(&(view.id, round)).cloned()
+    pub fn odds(&self, view: &MatchView, fight: FightId) -> Option<Option<Arc<Odds>>> {
+        lock(&self.results).get(&(view.id, fight)).cloned()
     }
 }
 
@@ -101,16 +106,18 @@ impl Simulator {
 #[derive(Debug, Clone, PartialEq)]
 pub struct OddsPanel {
     odds: Option<Option<Arc<Odds>>>,
+    /// In Duos another player may step in after this fight, so it says nothing about the damage.
+    open: bool,
     scale: f32,
 }
 
 impl OddsPanel {
-    /// `None` means the panel should be hidden. `odds` gives the odds of a round.
+    /// `None` means the panel should be hidden. `odds` gives the odds of a fight.
     pub fn new(
         view: &MatchView,
         stage: Stage,
         settings: &Settings,
-        odds: impl FnOnce(u32) -> Option<Option<Arc<Odds>>>,
+        odds: impl FnOnce(FightId) -> Option<Option<Arc<Odds>>>,
         scale: f32,
     ) -> Option<Self> {
         if stage != Stage::Combat || !settings.panels.odds {
@@ -118,7 +125,8 @@ impl OddsPanel {
         }
         let fight = view.current_fight()?;
         Some(Self {
-            odds: odds(fight.round),
+            odds: odds(fight.id),
+            open: view.duos && !fight.deciding,
             scale,
         })
     }
@@ -201,6 +209,9 @@ impl OddsPanel {
             let (top, bottom) = (px(43.0), px(62.0));
             let side = |chance: f32, kill: &str, damage: f32, verb: &str| {
                 let mut parts = Vec::new();
+                if self.open {
+                    return text(String::new(), 12.0, 600, strong);
+                }
                 if chance > 0.0 {
                     parts.push(format!("{kill} {}", percent(chance)));
                 }
@@ -209,6 +220,10 @@ impl OddsPanel {
                 }
                 text(parts.join("  ·  "), 12.0, 600, strong)
             };
+            if self.open {
+                let note = "Only the two boards on screen. A partner may step in.";
+                painter.text(&text(note.into(), 12.0, 400, MUTED), left, top, bottom)?;
+            }
             let ours = side(odds.kill, "lethal", odds.dealt, "avg. damage");
             painter.text(&ours, left, top, bottom)?;
             let theirs = side(odds.die, "you die", odds.taken, "avg. damage");
@@ -230,6 +245,8 @@ impl OddsPanel {
 pub struct LuckPanel {
     last: Outcome,
     odds: Option<Arc<Odds>>,
+    /// The last round of Duos may have had several fights with odds of their own.
+    duos: bool,
     /// Of all fights so far. `None` before the first known odds.
     total: Option<Luck>,
     scale: f32,
@@ -240,7 +257,7 @@ impl LuckPanel {
         view: &MatchView,
         stage: Stage,
         settings: &Settings,
-        odds: impl Fn(u32) -> Option<Option<Arc<Odds>>>,
+        odds: impl Fn(FightId) -> Option<Option<Arc<Odds>>>,
         scale: f32,
     ) -> Option<Self> {
         if stage != Stage::Shop || !settings.panels.luck {
@@ -250,25 +267,27 @@ impl LuckPanel {
         let known: Vec<_> = view
             .outcomes
             .iter()
-            .filter_map(|outcome| Some((odds(outcome.round)??, outcome.damage)))
+            .filter_map(|outcome| Some((odds(outcome.fight)??, outcome.result)))
             .collect();
         Some(Self {
             last,
-            odds: odds(last.round).flatten(),
-            total: Luck::of(known.iter().map(|(odds, damage)| (&**odds, *damage))),
+            odds: odds(last.fight).flatten(),
+            duos: view.duos,
+            total: Luck::of(known.iter().map(|(odds, result)| (&**odds, *result))),
             scale,
         })
     }
 
     fn last(&self) -> String {
         let result = match self.last.damage {
-            0 => "Tied".to_owned(),
-            damage if damage > 0 => format!("Won by {damage}"),
-            damage => format!("Lost by {}", -damage),
+            Some(0) => "Tied".to_owned(),
+            Some(damage) if damage > 0 => format!("Won by {damage}"),
+            Some(damage) => format!("Lost by {}", -damage),
+            None => ["Lost", "Tied", "Won"][(self.last.result + 1) as usize].to_owned(),
         };
-        match &self.odds {
+        match self.odds.as_ref().filter(|_| !self.duos) {
             Some(odds) if odds.unsure.is_empty() => {
-                let chance = percent(odds.chance_of(self.last.damage));
+                let chance = percent(odds.chance_of(self.last.result));
                 format!("{result}, a {chance} chance")
             }
             Some(_) => format!("{result}, odds were a guess"),
@@ -284,8 +303,13 @@ impl LuckPanel {
             weight,
             color,
         };
+        let title = if self.duos {
+            "LAST ROUND"
+        } else {
+            "LAST FIGHT"
+        };
         let mut parts = vec![
-            (text("LAST FIGHT", 11.0, 600, MUTED), px(6.0)),
+            (text(title, 11.0, 600, MUTED), px(6.0)),
             (text(&self.last(), 13.0, 600, TEXT), px(16.0)),
         ];
         if let Some(total) = &self.total {
@@ -335,7 +359,8 @@ pub fn whole(bitmap: &Bitmap) -> Rect {
 pub mod tests {
     use super::*;
     use crate::canvas::Picture;
-    use bo_core::game::Fight;
+    use bo_core::game::{Fight, Fighters, LoggedFight};
+    use bo_data::cards::{self, Cards};
 
     /// A match in its fight of `round`.
     pub fn fighting(round: u32) -> MatchView {
@@ -344,13 +369,35 @@ pub mod tests {
             "observed_opponent_seat": null, "observed_opponent_hero": null,
             "observed_ghost": null, "friendly": [], "opposing": []
         });
+        let fight = LoggedFight {
+            id: (round, 1),
+            fight: Fight(Arc::new(serde_json::from_value(combat).unwrap())),
+            fighters: None,
+            partner: false,
+            deciding: true,
+        };
         MatchView {
             id: 1,
             stage: Stage::Combat,
             turn: round,
-            fight: Some(Fight(Arc::new(serde_json::from_value(combat).unwrap()))),
+            fights: Arc::new(vec![fight]),
             ..Default::default()
         }
+    }
+
+    /// The first or the last fight of a round of Duos.
+    fn duos(deciding: bool) -> MatchView {
+        let mut view = fighting(4);
+        let fighters = Fighters {
+            friendly: 1,
+            opposing: 5,
+        };
+        view.duos = true;
+        view.on_screen = Some(fighters);
+        let fight = &mut Arc::make_mut(&mut view.fights)[0];
+        fight.fighters = Some(fighters);
+        fight.deciding = deciding;
+        view
     }
 
     pub fn sample(unsure: &[&str]) -> Odds {
@@ -373,7 +420,11 @@ pub mod tests {
             turn: damage.len() as u32 + 1,
             outcomes: Arc::new(
                 outcomes
-                    .map(|(&damage, round)| Outcome { round, damage })
+                    .map(|(&damage, round)| Outcome {
+                        fight: (round, 1),
+                        result: damage.signum() as i8,
+                        damage: Some(damage),
+                    })
                     .collect(),
             ),
             ..Default::default()
@@ -424,7 +475,7 @@ pub mod tests {
     #[test]
     fn luck_describes_the_last_fight() {
         let settings = Settings::default();
-        let lines = |damage: &[i16], odds: fn(u32) -> Option<Option<Arc<Odds>>>| {
+        let lines = |damage: &[i16], odds: fn(FightId) -> Option<Option<Arc<Odds>>>| {
             let panel = LuckPanel::new(&shop(damage), Stage::Shop, &settings, odds, 1.0)?;
             let total = panel.total.map(|t| format!("{}, {}", t.name(), t.detail()));
             Some((panel.last(), total))
@@ -444,13 +495,56 @@ pub mod tests {
         );
     }
 
+    #[test]
+    fn duos_has_odds_for_the_two_boards_on_screen() {
+        let settings = Settings::default();
+        let odds = |_| Some(Some(Arc::new(sample(&[]))));
+        let panel = |view: &MatchView| OddsPanel::new(view, Stage::Combat, &settings, odds, 1.0);
+        let mut view = duos(false);
+        assert!(panel(&view).unwrap().open && !panel(&duos(true)).unwrap().open);
+        // The next player stepped in, and that fight was not logged yet.
+        view.on_screen.as_mut().unwrap().opposing = 6;
+        assert!(panel(&view).is_none());
+
+        // The last fight was a tie, but the opponent's partner still had minions.
+        let mut view = shop(&[-3]);
+        view.duos = true;
+        Arc::make_mut(&mut view.outcomes)[0].result = 0;
+        let shown = LuckPanel::new(&view, Stage::Shop, &settings, odds, 1.0).unwrap();
+        assert_eq!(shown.last(), "Lost by 3");
+    }
+
+    #[test]
+    fn every_fight_of_a_round_is_simulated_once() {
+        let mut simulator = Simulator::new(|| {});
+        let (requests, receiver) = channel();
+        simulator.requests = requests;
+        let file = r#"[{"id":"A","dbfId":1,"name":"A","type":"MINION","techLevel":1,
+            "isBattlegroundsPoolMinion":true}]"#;
+        let cards = cards::parse(file.as_bytes()).unwrap();
+        let cards = Arc::new(Cards::split(cards).1);
+        assert_eq!(cards.len(), 1);
+        let mut view = duos(false);
+        simulator.follow(&view, &Arc::default());
+        simulator.follow(&view, &cards);
+        simulator.follow(&view, &cards);
+        let mut second = view.fights[0].clone();
+        second.id = (4, 2);
+        Arc::make_mut(&mut view.fights).push(second);
+        simulator.follow(&view, &cards);
+        let next = fighting(5);
+        simulator.follow(&next, &cards);
+        let asked: Vec<_> = receiver.try_iter().map(|request| request.fight).collect();
+        assert_eq!(asked, [(1, (4, 1)), (1, (4, 2)), (1, (5, 1))]);
+    }
+
     /// Writes `target/preview/odds.bmp`.
     #[test]
     #[ignore = "writes a picture for looking at"]
     fn odds_preview() {
         let painter = Painter::new().unwrap();
         let settings = Settings::default();
-        let mut picture = Picture::new(620, 660);
+        let mut picture = Picture::new(620, 820);
         let mut top = 12;
         let certain = Odds {
             win: 1.0,
@@ -469,6 +563,15 @@ pub mod tests {
         ] {
             let odds = odds.map(|odds| odds.map(Arc::new));
             let bitmap = OddsPanel::new(&fighting(4), Stage::Combat, &settings, |_| odds, scale)
+                .unwrap()
+                .draw(&painter)
+                .unwrap();
+            picture.add(&bitmap, 12, top);
+            top += bitmap.height + 12;
+        }
+        for deciding in [false, true] {
+            let odds = |_| Some(Some(Arc::new(sample(&[]))));
+            let bitmap = OddsPanel::new(&duos(deciding), Stage::Combat, &settings, odds, 1.0)
                 .unwrap()
                 .draw(&painter)
                 .unwrap();
