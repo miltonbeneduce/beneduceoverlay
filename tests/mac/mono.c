@@ -15,10 +15,12 @@ static void number(void *block, int offset, uint32_t value) {
     memcpy((char *)block + offset, &value, 4);
 }
 
-static void *root = domain;
+// Set at the start like in the real one. Otherwise the compiler leaves the variable out.
+static void *root;
 __attribute__((visibility("default"), noinline)) void *mono_get_root_domain(void) { return root; }
 
 __attribute__((constructor)) static void start(void) {
+    root = domain;
     put(domain, 0xB0, assemblies);
     assemblies[0] = assembly;
     put(assembly, 0x10, "Assembly-CSharp");
