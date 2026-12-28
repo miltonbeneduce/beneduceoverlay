@@ -9,6 +9,8 @@ fn main() {
         println!("Hearthstone is not running");
         return;
     };
+    #[cfg(target_os = "macos")]
+    println!("allowed: {}", bo_mem::authorize());
     let started = Instant::now();
     match GameProcess::attach(id) {
         Ok(reader) => {

@@ -4,7 +4,7 @@ use crate::{Error, Memory, Reader, mono::MACH_O};
 use std::{
     ffi::{CStr, c_char, c_int, c_void},
     ptr,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
 };
 
 type Port = u32;
@@ -83,10 +83,18 @@ const PATH: usize = 4096;
 const GAME: &str = "/Hearthstone.app/Contents/MacOS/Hearthstone";
 const MONO: &str = "/libmonobdwgc-2.0.dylib";
 
+/// Whether [`authorize`] succeeded, and nothing was refused since.
+static ALLOWED: AtomicBool = AtomicBool::new(false);
+
 /// Asks for the right to look into other programs. macOS may show its own window for a password,
 /// and remembers the answer for some hours. Returns whether it is allowed.
+///
+/// Without this, [`GameProcess::attach`] always fails. It never leads to a window by itself,
+/// because the user may be in the middle of a match.
 pub fn authorize() -> bool {
-    taskport_right(INTERACTION_ALLOWED | EXTEND_RIGHTS | PREAUTHORIZE)
+    let allowed = taskport_right(INTERACTION_ALLOWED | EXTEND_RIGHTS | PREAUTHORIZE);
+    ALLOWED.store(allowed, Ordering::Relaxed);
+    allowed
 }
 
 fn taskport_right(flags: u32) -> bool {
@@ -159,14 +167,17 @@ impl GameProcess {
     }
 
     fn open(pid: c_int) -> Result<Self, Error> {
-        // Never asks for a password here, because the user may be in the middle of a match.
-        if !taskport_right(EXTEND_RIGHTS) {
+        if !ALLOWED.load(Ordering::Relaxed) || !taskport_right(EXTEND_RIGHTS) {
             return Err(Error::NotAllowed);
         }
         let mut task = 0;
         // SAFETY: `task` outlives the call. The port is owned by `Self` and released on drop.
         let result = unsafe { task_for_pid(mach_task_self_, pid, &mut task) };
         if result != 0 || task == 0 {
+            // The game may have closed. Otherwise macOS refused, and would refuse again.
+            if is_game(pid) {
+                ALLOWED.store(false, Ordering::Relaxed);
+            }
             return Err(Error::NotAllowed);
         }
         Ok(Self { task, pid })
