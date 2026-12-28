@@ -173,12 +173,7 @@ impl Settings {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let temporary = path.with_extension("toml.new");
-        fs::write(&temporary, toml::to_string_pretty(self)?)?;
-        fs::rename(&temporary, path)?;
+        crate::folders::replace(path, toml::to_string_pretty(self)?.as_bytes())?;
         Ok(())
     }
 

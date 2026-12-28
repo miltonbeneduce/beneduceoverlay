@@ -24,7 +24,7 @@ CARGO_ENCODED_RUSTFLAGS+="$separator--remap-path-prefix=$root=."
 export CARGO_ENCODED_RUSTFLAGS
 export CFLAGS="-ffile-prefix-map=$cargo_home=cargo -ffile-prefix-map=$root=."
 
-processors=(aarch64-apple-darwin x86_64-apple-darwin)
+read -ra processors <<< "${PROCESSORS:-aarch64-apple-darwin x86_64-apple-darwin}"
 rustup target add "${processors[@]}"
 for processor in "${processors[@]}"; do
     cargo build --release --locked --target "$processor" --target-dir "$target" -p overlay -p companion

@@ -21,9 +21,19 @@ check() { # what, command...
     shift
     if "$@"; then echo "ok: $what"; else echo "FAILED: $what"; failures=$((failures + 1)); fi
 }
+# Runs a command for at most this many seconds.
+limit() { perl -e 'alarm shift; exec @ARGV or die' "$@"; }
 mkdir -p "$shots" "$data" "$game"
 build=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
+# Shows what a test is waiting for, if one does.
+(
+    number=0
+    while sleep 15; do
+        number=$((number + 1))
+        screencapture -x "$shots/watch-$(printf %02d $number).png"
+    done
+) &
 
 both=(-arch arm64 -arch x86_64 -mmacosx-version-min=12.0)
 inside="$game/Hearthstone.app/Contents"
@@ -55,7 +65,7 @@ for processor in arm64 x86_64; do
     arch "-$processor" "$inside/MacOS/Hearthstone" > "$build/$processor.txt" &
     pid=$!
     sleep 4
-    found=$("$probe" 2>&1)
+    found=$(limit 20 "$probe" 2>&1)
     echo "$found"
     check "reads the lobby of a game for $processor" grep -qF "Ok(Some([15, 24, 18, 20, 14]))" <<< "$found"
     kill $pid
@@ -120,7 +130,7 @@ cat "$build/game.txt"
 grep -v "tag=STATE value=COMPLETE" "$here/../../crates/vendor/bg-sim-core/tests/corpus/leeroy-late-board.log" >> "$power"
 sleep 4
 screencapture -x "$shots/6-fight.png"
-kill %3 2>/dev/null; pkill -x Hearthstone
+pkill -x Hearthstone
 sleep 1
 "$inside/MacOS/Hearthstone" full > /dev/null &
 sleep 5

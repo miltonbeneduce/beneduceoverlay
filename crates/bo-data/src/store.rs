@@ -269,13 +269,8 @@ fn save(file: &Path, content: &impl Serialize) -> Result<()> {
     replace(file, &serde_json::to_vec(content)?)
 }
 
-/// Writes next to the old file first, so a crash never leaves half a file.
 pub fn replace(file: &Path, content: &[u8]) -> Result<()> {
-    let folder = file.parent().context("cache file without a folder")?;
-    fs::create_dir_all(folder)?;
-    let part = file.with_extension("part");
-    fs::write(&part, content)?;
-    fs::rename(&part, file).context("replacing the cached file")
+    bo_core::folders::replace(file, content).context("replacing the cached file")
 }
 
 #[cfg(test)]
