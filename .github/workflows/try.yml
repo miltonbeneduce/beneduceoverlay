@@ -6,45 +6,6 @@ permissions:
   contents: read
   checks: write
 jobs:
-  rights:
-    runs-on: macos-15-intel
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - name: Rights
-        shell: bash {0}
-        timeout-minutes: 5
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cd tests/mac; b=$(mktemp -d); post=$PWD/post.py; report() { python3 $post rights-$1 $b/log; }
-          exec > $b/log 2>&1
-          limit() { perl -e 'alarm shift; exec @ARGV or die' "$@"; echo "   exit $?"; }
-          clang rights.c -framework Security -o $b/rights
-          codesign --force -s - --entitlements ../../packaging/mac/overlay.entitlements $b/rights
-          clang -dynamiclib mono.c -o $b/libmono.dylib -install_name $b/libmono.dylib
-          clang -fobjc-arc -framework Cocoa game.m $b/libmono.dylib -o $b/game
-          clang -fobjc-arc -framework Cocoa -framework Carbon input.m -o $b/input
-          id; date; last | head -3
-          $b/game & game=$!
-          sleep 3
-          echo "== window list"; limit 10 $b/input windows & sleep 5; pid=$(pgrep -f "input windows" | tail -1)
-          [ -n "$pid" ] && sample $pid 1 2>/dev/null | sed -n 1,60p
-          sleep 6
-          report 1
-          echo "== rights only"; for f in 0 2 16 18; do limit 8 $b/rights $game $f only; done
-          report 2
-          echo "== task, nothing before"; limit 8 $b/rights $game
-          screencapture -x $b/dialog.png; python3 $post dialog $b/dialog.png; report 3
-          pkill SecurityAgent; sleep 1
-          echo "== rights 2, then task"; limit 8 $b/rights $game 2
-          pkill SecurityAgent; sleep 1
-          echo "== rights 18, then task"; limit 8 $b/rights $game 18
-          pkill SecurityAgent; sleep 1
-          echo "== allowed by the system"
-          sudo security authorizationdb write system.privilege.taskport allow
-          for f in 2 19; do limit 8 $b/rights $game $f; done
-          kill -9 $game; report 4
   app:
     runs-on: macos-15-intel
     timeout-minutes: 30

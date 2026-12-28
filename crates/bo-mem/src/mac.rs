@@ -2,9 +2,11 @@
 
 use crate::{Error, Memory, Reader, mono::MACH_O};
 use std::{
-    ffi::{CStr, c_char, c_int, c_void},
-    ptr,
-    sync::atomic::{AtomicBool, AtomicU32, Ordering},
+    ffi::{CStr, c_int, c_void},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 type Port = u32;
@@ -24,35 +26,6 @@ struct RegionInfo {
 
 const REGION_BASIC_INFO_64: c_int = 9;
 const REGION_BASIC_COUNT_64: u32 = 9;
-
-#[repr(C)]
-struct Right {
-    name: *const c_char,
-    length: usize,
-    value: *const c_void,
-    flags: u32,
-}
-
-#[repr(C)]
-struct Rights {
-    count: u32,
-    items: *const Right,
-}
-
-const INTERACTION_ALLOWED: u32 = 1;
-const EXTEND_RIGHTS: u32 = 1 << 1;
-const PREAUTHORIZE: u32 = 1 << 4;
-
-#[link(name = "Security", kind = "framework")]
-unsafe extern "C" {
-    fn AuthorizationCreate(
-        rights: *const Rights,
-        environment: *const c_void,
-        flags: u32,
-        authorization: *mut *mut c_void,
-    ) -> i32;
-    fn AuthorizationFree(authorization: *mut c_void, flags: u32) -> i32;
-}
 
 unsafe extern "C" {
     static mach_task_self_: Port;
@@ -83,39 +56,49 @@ const PATH: usize = 4096;
 const GAME: &str = "/Hearthstone.app/Contents/MacOS/Hearthstone";
 const MONO: &str = "/libmonobdwgc-2.0.dylib";
 
-/// Whether [`authorize`] succeeded, and nothing was refused since.
-static ALLOWED: AtomicBool = AtomicBool::new(false);
+/// The right to look into another program. Nothing here ever writes to it.
+struct Task(Port);
 
-/// Asks for the right to look into other programs. macOS may show its own window for a password,
-/// and remembers the answer for some hours. Returns whether it is allowed.
+impl Drop for Task {
+    fn drop(&mut self) {
+        // SAFETY: the port is released once.
+        let _ = unsafe { mach_port_deallocate(mach_task_self_, self.0) };
+    }
+}
+
+/// The game that was opened last, by process id. Without a task if macOS or the user refused.
+static OPENED: Mutex<Option<(c_int, Option<Arc<Task>>)>> = Mutex::new(None);
+
+fn opened() -> MutexGuard<'static, Option<(c_int, Option<Arc<Task>>)>> {
+    OPENED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Opens the running game, once for each start of it. Returns `false` if that was just refused.
 ///
-/// Without this, [`GameProcess::attach`] always fails. It never leads to a window by itself,
-/// because the user may be in the middle of a match.
-pub fn authorize() -> bool {
-    let allowed = taskport_right(INTERACTION_ALLOWED | EXTEND_RIGHTS | PREAUTHORIZE);
-    ALLOWED.store(allowed, Ordering::Relaxed);
+/// macOS may show its own window for a password and wait for the answer, so this must neither run
+/// on the main thread nor for the first time during a match. [`GameProcess::attach`] never leads to
+/// such a window.
+pub fn open_game() -> bool {
+    let Some(pid) = GameProcess::id().map(u32::cast_signed) else {
+        return true;
+    };
+    if opened().as_ref().is_some_and(|(last, _)| *last == pid) {
+        return true;
+    }
+    let mut port = 0;
+    // SAFETY: `port` outlives the call. It is released when the task is dropped.
+    let result = unsafe { task_for_pid(mach_task_self_, pid, &mut port) };
+    let task = (result == 0 && port != 0).then(|| Arc::new(Task(port)));
+    let allowed = task.is_some();
+    *opened() = Some((pid, task));
     allowed
 }
 
-fn taskport_right(flags: u32) -> bool {
-    let right = Right {
-        name: c"system.privilege.taskport".as_ptr(),
-        length: 0,
-        value: ptr::null(),
-        flags: 0,
-    };
-    let rights = Rights {
-        count: 1,
-        items: &right,
-    };
-    let mut authorization = ptr::null_mut();
-    // SAFETY: every pointer refers to a local that outlives the call. The result is freed once.
-    unsafe {
-        let status = AuthorizationCreate(&rights, ptr::null(), flags, &mut authorization);
-        if !authorization.is_null() {
-            AuthorizationFree(authorization, 0);
-        }
-        status == 0
+/// Forgets a refusal, so [`open_game`] asks again.
+pub fn ask_again() {
+    let mut opened = opened();
+    if matches!(*opened, Some((_, None))) {
+        *opened = None;
     }
 }
 
@@ -130,9 +113,9 @@ fn is_game(pid: c_int) -> bool {
     length > 0 && ends_with(&path, GAME)
 }
 
-/// The right to read the game process. Nothing here ever writes to it.
+/// The game process, opened by [`open_game`].
 pub struct GameProcess {
-    task: Port,
+    task: Arc<Task>,
     pid: c_int,
 }
 
@@ -167,20 +150,13 @@ impl GameProcess {
     }
 
     fn open(pid: c_int) -> Result<Self, Error> {
-        if !ALLOWED.load(Ordering::Relaxed) || !taskport_right(EXTEND_RIGHTS) {
-            return Err(Error::NotAllowed);
+        match &*opened() {
+            Some((opened, Some(task))) if *opened == pid => Ok(Self {
+                task: Arc::clone(task),
+                pid,
+            }),
+            _ => Err(Error::NotAllowed),
         }
-        let mut task = 0;
-        // SAFETY: `task` outlives the call. The port is owned by `Self` and released on drop.
-        let result = unsafe { task_for_pid(mach_task_self_, pid, &mut task) };
-        if result != 0 || task == 0 {
-            // The game may have closed. Otherwise macOS refused, and would refuse again.
-            if is_game(pid) {
-                ALLOWED.store(false, Ordering::Relaxed);
-            }
-            return Err(Error::NotAllowed);
-        }
-        Ok(Self { task, pid })
     }
 
     /// Where the file whose path ends with `name` is loaded.
@@ -194,7 +170,7 @@ impl GameProcess {
             // size of `info` in 32-bit numbers.
             let result = unsafe {
                 mach_vm_region(
-                    self.task,
+                    self.task.0,
                     &mut address,
                     &mut size,
                     REGION_BASIC_INFO_64,
@@ -230,7 +206,7 @@ impl Memory for GameProcess {
         // SAFETY: writes at most `buffer.len()` bytes into our own buffer.
         let result = unsafe {
             mach_vm_read_overwrite(
-                self.task,
+                self.task.0,
                 address,
                 size,
                 buffer.as_mut_ptr() as u64,
@@ -242,12 +218,5 @@ impl Memory for GameProcess {
         } else {
             Err(Error::Unreadable(address))
         }
-    }
-}
-
-impl Drop for GameProcess {
-    fn drop(&mut self) {
-        // SAFETY: the port is released once.
-        let _ = unsafe { mach_port_deallocate(mach_task_self_, self.task) };
     }
 }

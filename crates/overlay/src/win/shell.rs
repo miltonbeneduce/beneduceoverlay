@@ -64,7 +64,7 @@ pub fn first_instance(name: &str) -> Result<bool> {
 }
 
 /// Windows needs no permission to read the memory of the user's own programs.
-pub fn allow_reading() {}
+pub fn allow_reading(_: bool) {}
 
 /// A window that is never shown. It owns the tray icon and receives messages.
 pub struct Main(pub HWND);

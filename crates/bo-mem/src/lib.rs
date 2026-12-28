@@ -12,7 +12,7 @@ mod process;
 #[cfg(any(windows, target_os = "macos"))]
 pub use process::GameProcess;
 #[cfg(target_os = "macos")]
-pub use process::authorize;
+pub use process::{ask_again, open_game};
 
 use mono::{Class, Runtime};
 use std::fmt;

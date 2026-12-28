@@ -10,7 +10,7 @@ fn main() {
         return;
     };
     #[cfg(target_os = "macos")]
-    println!("allowed: {}", bo_mem::authorize());
+    println!("allowed: {}", bo_mem::open_game());
     let started = Instant::now();
     match GameProcess::attach(id) {
         Ok(reader) => {

@@ -7,7 +7,7 @@ The Mac version does everything the Windows version does: hero and comp statisti
 - **macOS:** `BeneduceOverlay-0.3.1-mac.zip`, for macOS 12 or newer, with an Intel or Apple processor
 - **Windows:** `BeneduceOverlay-0.3.1.zip`
 
-**The first time on a Mac:** move **Beneduce Overlay** to your Applications folder and start it. macOS blocks it, because the app is not registered with Apple. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. If you let the overlay read the game's memory, macOS may also ask for your password.
+**The first time on a Mac:** move **Beneduce Overlay** to your Applications folder and start it. macOS blocks it, because the app is not registered with Apple. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. If you let the overlay read the game's memory, macOS may also ask for your password when Hearthstone starts.
 
 This is the first version for macOS. If something does not work, please [open an issue](https://github.com/miltonbeneduce/beneduceoverlay/issues).
 

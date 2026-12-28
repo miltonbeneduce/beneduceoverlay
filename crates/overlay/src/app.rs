@@ -191,9 +191,7 @@ pub fn run(options: Options) -> Result<()> {
         settings.save(path).context("cannot save settings")?;
     }
 
-    if settings.read_memory == Some(true) || settings.read_rating == Some(true) {
-        os::shell::allow_reading();
-    }
+    os::shell::allow_reading(reads(&settings));
     let main = Main::new()?;
     let waker = main.waker();
     let wake = move || waker.wake();
@@ -1135,11 +1133,21 @@ fn chosen(command: Command) {
         Command::ReadRating(true) => Some(Reading::Ratings),
         _ => None,
     };
-    if let Some(reading) = reading {
-        if !ask_memory(reading) {
-            return;
-        }
-        os::shell::allow_reading();
+    if let Some(reading) = reading
+        && !ask_memory(reading)
+    {
+        return;
     }
-    with_app(|app| app.command(command));
+    let reads = with_app(|app| {
+        app.command(command);
+        reads(&app.settings)
+    });
+    if let Some(reads) = reads {
+        os::shell::allow_reading(reads);
+    }
+}
+
+/// Whether the user allowed reading anything from the game's memory.
+fn reads(settings: &Settings) -> bool {
+    settings.read_memory == Some(true) || settings.read_rating == Some(true)
 }

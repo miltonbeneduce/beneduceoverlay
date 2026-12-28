@@ -20,7 +20,12 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     ptr::{self, NonNull},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Once,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::Duration,
 };
 
 /// Called first, before any window exists.
@@ -58,14 +63,28 @@ pub fn first_instance(name: &str) -> Result<bool> {
     }
 }
 
-/// Lets macOS ask for the password it wants before a program may look into another one. The
-/// overlay goes on meanwhile.
-pub fn allow_reading() {
-    std::thread::spawn(|| {
-        if !bo_mem::authorize() {
-            eprintln!("macOS does not allow reading the game's memory");
-        }
-    });
+/// Whether the overlay may read the memory of the game.
+///
+/// macOS may want a password before a program looks into another one. The game is therefore opened
+/// as soon as it runs, and not in the middle of a match. The overlay goes on meanwhile.
+pub fn allow_reading(allowed: bool) {
+    static ALLOWED: AtomicBool = AtomicBool::new(false);
+    static WATCH: Once = Once::new();
+    if !ALLOWED.swap(allowed, Ordering::Relaxed) && allowed {
+        bo_mem::ask_again();
+    }
+    if allowed {
+        WATCH.call_once(|| {
+            thread::spawn(|| {
+                loop {
+                    if ALLOWED.load(Ordering::Relaxed) && !bo_mem::open_game() {
+                        eprintln!("macOS does not allow reading the game's memory");
+                    }
+                    thread::sleep(Duration::from_secs(1));
+                }
+            });
+        });
+    }
 }
 
 type EventHandler = extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32;

@@ -130,8 +130,8 @@ and those of your favorites forever.
 - **Reading the game's memory is optional.** The overlay asks before it does this, and works without
   it. It is used for the minion types in your lobby, and for ratings and names. Blizzard's rules do
   not allow programs that read the game's memory, so decide for yourself. You can change your answer
-  in the tray menu. On a Mac, macOS may also ask for your password before it lets one program read
-  the memory of another.
+  in the tray menu. On a Mac, macOS may also ask for your password when Hearthstone starts, before it
+  lets one program read the memory of another.
 
 ## Problems
 
