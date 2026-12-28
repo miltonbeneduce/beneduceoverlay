@@ -2689,11 +2689,23 @@ fn set_current_thread_below_normal() {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn set_current_thread_below_normal() {
+    unsafe extern "C" {
+        fn pthread_set_qos_class_self_np(class: u32, relative_priority: i32) -> i32;
+    }
+    const QOS_CLASS_UTILITY: u32 = 0x11;
+    // SAFETY: adjusts only this worker thread's scheduling priority.
+    unsafe {
+        let _ = pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+    }
+}
+
 fn low_priority_pool() -> &'static rayon::ThreadPool {
     static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
     POOL.get_or_init(|| {
         let mut builder = rayon::ThreadPoolBuilder::new().num_threads(2);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             builder = builder.start_handler(|_| set_current_thread_below_normal());
         }
@@ -2716,7 +2728,7 @@ fn live_priority_pool() -> &'static rayon::ThreadPool {
             .unwrap_or(4);
         let mut builder =
             rayon::ThreadPoolBuilder::new().num_threads(live_pool_thread_count(logical));
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             builder = builder.start_handler(|_| set_current_thread_below_normal());
         }

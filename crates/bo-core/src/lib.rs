@@ -2,6 +2,7 @@
 
 pub mod apm;
 pub mod clock;
+pub mod folders;
 pub mod game;
 pub mod layout;
 pub mod logging;

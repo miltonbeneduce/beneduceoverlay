@@ -1,5 +1,6 @@
 //! The click-through panel window, and finding the game window it follows.
 
+use super::shell::CLASS;
 use crate::canvas::Bitmap;
 use anyhow::Result;
 use bo_core::layout::Rect;
@@ -7,6 +8,7 @@ use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, POINT, RECT, SIZE},
         Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, ClientToScreen},
+        UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
         UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, FindWindowW, GetClientRect, GetCursorPos,
             GetForegroundWindow, GetSystemMetrics, HWND_TOPMOST, IsIconic, SM_CXSCREEN,
@@ -16,8 +18,11 @@ use windows::{
             WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
-    core::{PCWSTR, w},
+    core::w,
 };
+
+pub type PanelId = HWND;
+pub type GameId = HWND;
 
 /// A small always-on-top window that never takes the focus from the game.
 pub struct Panel {
@@ -28,17 +33,17 @@ pub struct Panel {
 
 impl Panel {
     /// Without `clickable`, every click goes through to the game.
-    pub fn new(class: PCWSTR, clickable: bool) -> Result<Self> {
+    pub fn new(clickable: bool) -> Result<Self> {
         let through = if clickable {
             WINDOW_EX_STYLE(0)
         } else {
             WS_EX_TRANSPARENT
         };
-        // SAFETY: `class` is a registered window class.
+        // SAFETY: `Main::new` registered the class before.
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_LAYERED | through | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                class,
+                CLASS,
                 w!("Beneduce Overlay panel"),
                 WS_POPUP,
                 0,
@@ -58,8 +63,8 @@ impl Panel {
         })
     }
 
-    pub fn is(&self, hwnd: HWND) -> bool {
-        self.hwnd == hwnd
+    pub fn is(&self, id: PanelId) -> bool {
+        self.hwnd == id
     }
 
     pub fn is_visible(&self) -> bool {
@@ -159,7 +164,7 @@ impl Drop for Panel {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameWindow {
-    pub hwnd: HWND,
+    pub id: GameId,
     pub area: Rect,
     pub foreground: bool,
 }
@@ -186,7 +191,7 @@ pub fn find_game() -> GameState {
             return GameState::Minimized;
         }
         GameState::Open(GameWindow {
-            hwnd,
+            id: hwnd,
             area: Rect {
                 x: origin.x,
                 y: origin.y,
@@ -204,6 +209,18 @@ pub fn focus(hwnd: HWND) {
     let _ = unsafe { SetForegroundWindow(hwnd) };
 }
 
+/// Asks for one message when the mouse leaves this panel.
+pub fn report_leaving(panel: PanelId) {
+    let mut track = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: panel,
+        dwHoverTime: 0,
+    };
+    // SAFETY: `track` is fully initialised and outlives the call.
+    let _ = unsafe { TrackMouseEvent(&mut track) };
+}
+
 /// Where the mouse is on the screen.
 pub fn mouse() -> Option<(i32, i32)> {
     let mut point = POINT::default();
@@ -217,7 +234,7 @@ pub fn primary_screen() -> GameWindow {
     // SAFETY: no arguments that could be invalid.
     let (width, height) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
     GameWindow {
-        hwnd: HWND::default(),
+        id: GameId::default(),
         area: Rect {
             x: 0,
             y: 0,
@@ -235,8 +252,8 @@ mod tests {
 
     #[test]
     fn a_panel_moves_without_being_drawn_again() {
-        // A window class every program has.
-        let mut panel = Panel::new(w!("Static"), false).unwrap();
+        let _main = crate::os::shell::Main::new().unwrap();
+        let mut panel = Panel::new(false).unwrap();
         let bitmap = Bitmap::new(30, 20).unwrap();
         let at = |x, y| Rect {
             x,

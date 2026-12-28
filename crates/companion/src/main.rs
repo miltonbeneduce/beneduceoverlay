@@ -6,6 +6,9 @@ mod chart;
 mod feedback;
 mod history;
 mod logo;
+#[cfg_attr(windows, path = "win.rs")]
+#[cfg_attr(target_os = "macos", path = "mac.rs")]
+mod os;
 mod pictures;
 mod review;
 mod settings;
@@ -25,17 +28,6 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
     thread,
     time::{Duration, Instant},
-};
-use windows::{
-    Win32::{
-        Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
-        System::Threading::CreateMutexW,
-        UI::WindowsAndMessaging::{
-            FindWindowW, IsIconic, MB_ICONERROR, MB_OK, MessageBoxW, SW_RESTORE,
-            SetForegroundWindow, ShowWindow,
-        },
-    },
-    core::{HSTRING, w},
 };
 
 const TITLE: &str = "Beneduce Overlay: history, review and settings";
@@ -197,7 +189,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.refresh();
-        // New matches and changes in the tray menu also arrive while nobody moves the mouse.
+        // New matches and changes in the overlay's menu also arrive while nobody moves the mouse.
         ui.ctx().request_repaint_after(Duration::from_secs(1));
         let accent = theme::color(self.settings.now.accent_rgb());
         if self.accent != Some(accent) {
@@ -255,26 +247,8 @@ impl eframe::App for App {
     }
 }
 
-/// Brings the window of an earlier start to the front. Returns `false` if there is none.
-fn show_running() -> bool {
-    // SAFETY: all strings are valid and null-terminated; the handle stays open until the end.
-    unsafe {
-        let mutex = CreateMutexW(None, false, w!("BeneduceOverlay.Companion"));
-        if mutex.is_err() || GetLastError() != ERROR_ALREADY_EXISTS {
-            return false;
-        }
-        if let Ok(hwnd) = FindWindowW(None, &HSTRING::from(TITLE)) {
-            if IsIconic(hwnd).as_bool() {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
-            }
-            let _ = SetForegroundWindow(hwnd);
-        }
-        true
-    }
-}
-
 fn main() {
-    if show_running() {
+    if os::show_running(TITLE) {
         return;
     }
     let accent = settings::File::standard().now.accent_rgb();
@@ -291,16 +265,7 @@ fn main() {
         Box::new(|creation| Ok(Box::new(App::new(&creation.egui_ctx)))),
     );
     if let Err(error) = run {
-        let text = format!("The window cannot be opened: {error}");
-        // SAFETY: both strings are valid and null-terminated.
-        unsafe {
-            MessageBoxW(
-                None,
-                &HSTRING::from(text),
-                w!("Beneduce Overlay"),
-                MB_OK | MB_ICONERROR,
-            );
-        }
+        os::alert(&format!("The window cannot be opened: {error}"));
     }
 }
 

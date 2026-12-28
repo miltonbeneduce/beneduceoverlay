@@ -1,0 +1,58 @@
+# Tests every push on both systems. On a Mac, the finished app is also tried against a stand-in for
+# the game.
+name: Test
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
+      - run: cargo test --locked
+
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
+      - run: cargo test --locked
+      - name: Memory
+        run: cargo test --locked -p overlay -- --ignored --test-threads 1 do_not_leak does_not_leak
+      - name: Pictures of all panels
+        run: cargo test --locked -p overlay -- --ignored preview
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: panels
+          path: target/preview/*.bmp
+
+  mac-app:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
+      - run: scripts/release-mac.sh
+      - run: cargo build --locked -p bo-mem --example probe
+      - name: Try the app
+        run: tests/mac/run.sh target/dist/BeneduceOverlay-*-mac/*.app target/debug/examples/probe target/shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screen
+          path: target/shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: BeneduceOverlay-mac
+          path: target/dist/*.zip

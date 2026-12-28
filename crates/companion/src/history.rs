@@ -153,10 +153,11 @@ fn page(ui: &mut Ui, games: &[&Game], duos: bool, shared: &Shared, accent: Color
         ui.label(strong("Rating after each match", 14.0));
         let points = ratings(games, shared);
         if points.len() < 2 {
-            ui.label(muted(
+            ui.label(muted(format!(
                 "The graph starts after two matches with a known rating. For that, the overlay \
-                     must be allowed to read it (tray menu).",
-            ));
+                     must be allowed to read it ({}).",
+                crate::os::MENU
+            )));
         } else {
             chart::line(ui, &points, 220.0, accent);
         }
