@@ -4,7 +4,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const POWER_KEYS: [&str; 3] = ["FilePrinting=true", "LogLevel=1", "Verbose=true"];
+const POWER_KEYS: &[&str] = &["FilePrinting=true", "LogLevel=1", "Verbose=true"];
+/// Local change: the small log that names the open screen.
+const SCREEN_KEYS: &[&str] = &["FilePrinting=true", "LogLevel=1"];
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum LoggingUpdate {
@@ -94,7 +96,8 @@ pub fn configure_logging(path: &Path) -> io::Result<LoggingUpdate> {
         Err(error) => return Err(error),
     };
     let original = previous.as_deref().unwrap_or("");
-    let updated = configure_power_section(original);
+    let updated = configure_section(original, "[Power]", POWER_KEYS);
+    let updated = configure_section(&updated, "[LoadingScreen]", SCREEN_KEYS);
     if updated == original {
         return Ok(LoggingUpdate::AlreadyConfigured);
     }
@@ -121,18 +124,18 @@ pub fn configure_logging(path: &Path) -> io::Result<LoggingUpdate> {
     Ok(LoggingUpdate::Written { backup })
 }
 
-fn configure_power_section(original: &str) -> String {
+fn configure_section(original: &str, name: &str, keys: &[&str]) -> String {
     let newline = if original.contains("\r\n") {
         "\r\n"
     } else {
         "\n"
     };
     let mut output = String::with_capacity(original.len() + 80);
-    let mut power_section = false;
-    let mut found_power = false;
-    let mut seen = [false; POWER_KEYS.len()];
-    let add_missing = |output: &mut String, seen: &[bool; POWER_KEYS.len()]| {
-        for (assignment, seen) in POWER_KEYS.iter().zip(seen) {
+    let mut in_section = false;
+    let mut found = false;
+    let mut seen = vec![false; keys.len()];
+    let add_missing = |output: &mut String, seen: &[bool]| {
+        for (assignment, seen) in keys.iter().zip(seen) {
             if !seen {
                 output.push_str(assignment);
                 output.push_str(newline);
@@ -142,33 +145,33 @@ fn configure_power_section(original: &str) -> String {
     for line in original.lines() {
         let trimmed = line.trim().trim_start_matches('\u{feff}');
         if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            if power_section {
+            if in_section {
                 add_missing(&mut output, &seen);
             }
-            power_section = trimmed.eq_ignore_ascii_case("[Power]");
-            found_power |= power_section;
+            in_section = trimmed.eq_ignore_ascii_case(name);
+            found |= in_section;
             seen.fill(false);
         }
-        if power_section
+        if in_section
             && let Some((key, _)) = trimmed.split_once('=')
-            && let Some(index) = POWER_KEYS.iter().position(|assignment| {
+            && let Some(index) = keys.iter().position(|assignment| {
                 assignment
                     .split_once('=')
                     .is_some_and(|(expected, _)| key.trim().eq_ignore_ascii_case(expected))
             })
         {
-            output.push_str(POWER_KEYS[index]);
+            output.push_str(keys[index]);
             seen[index] = true;
         } else {
             output.push_str(line);
         }
         output.push_str(newline);
     }
-    if !found_power {
-        output.push_str("[Power]");
+    if !found {
+        output.push_str(name);
         output.push_str(newline);
     }
-    if power_section || !found_power {
+    if in_section || !found {
         add_missing(&mut output, &seen);
     }
     output
@@ -193,7 +196,9 @@ mod tests {
         assert_eq!(fs::read_to_string(backup).unwrap(), original);
         let updated = fs::read_to_string(&path).unwrap();
         assert!(updated.starts_with("[Decks]\r\nVerbose=false\r\n"));
-        assert_eq!(updated.matches("FilePrinting=true").count(), 2);
+        // Local change: twice for the Power log, and once for the open screen.
+        assert_eq!(updated.matches("FilePrinting=true").count(), 3);
+        assert!(updated.ends_with("[LoadingScreen]\r\nFilePrinting=true\r\nLogLevel=1\r\n"));
         assert_eq!(
             configure_logging(&path).unwrap(),
             LoggingUpdate::AlreadyConfigured

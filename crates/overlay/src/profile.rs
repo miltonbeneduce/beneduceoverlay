@@ -21,8 +21,10 @@ use std::{
 const RETRY: Duration = Duration::from_secs(3);
 /// The new rating arrives some time after the match.
 const SETTLE: Duration = Duration::from_secs(120);
-/// Ends the attempts after a game update that moved things.
+/// After this many failures it tries less often. The game may still be starting, or an update moved
+/// things.
 const MAX_FAILURES: u32 = 5;
+const SLOW_RETRY: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 struct Known {
@@ -68,7 +70,8 @@ impl Profile {
                 match result {
                     Ok(()) => known.failures = 0,
                     // The game may simply have closed meanwhile.
-                    Err(Error::NotRunning) => {}
+                    // Or macOS is still waiting for the password.
+                    Err(Error::NotRunning | Error::NotAllowed) => {}
                     Err(error) => {
                         eprintln!("reading the rating failed: {error}");
                         known.failures += 1;
@@ -91,7 +94,12 @@ impl Profile {
 
     /// Asks for whatever is missing. The game is only open for the moment of each read.
     pub fn follow(&mut self, view: &MatchView, stage: Stage) {
-        if self.last.is_some_and(|last| last.elapsed() < RETRY) {
+        let wait = if lock(&self.known).failures >= MAX_FAILURES {
+            SLOW_RETRY
+        } else {
+            RETRY
+        };
+        if self.last.is_some_and(|last| last.elapsed() < wait) {
             return;
         }
         if view.finished.is_some() && self.ended.is_none_or(|(id, _)| id != view.id) {
@@ -99,9 +107,6 @@ impl Profile {
         }
         let request = {
             let known = lock(&self.known);
-            if known.failures >= MAX_FAILURES {
-                return;
-            }
             let playing = matches!(stage, Stage::HeroPick | Stage::Shop | Stage::Combat);
             let settling = self.ended.is_some_and(|(_, at)| at.elapsed() < SETTLE);
             if playing && self.started != Some(view.id) {

@@ -32,7 +32,7 @@ use bg_log_watcher::{default_log_config, discover_logs};
 use bo_core::{
     game::{MatchView, Stage},
     layout::{self, Rect},
-    logging::{LogSetup, ensure_power_logging, log_size_unlimited},
+    logging::{LogSetup, ensure_logging, log_size_unlimited},
     settings::{self, Panels, Settings},
     tribe::Tribe,
 };
@@ -107,6 +107,8 @@ struct App {
     checked_match: Option<u64>,
     tray: Tray,
     game_seen: Option<Instant>,
+    /// The user was asked to restart the game, so this program stays open meanwhile.
+    restart_expected: bool,
     tick_ms: u32,
 }
 
@@ -199,7 +201,7 @@ pub fn run(options: Options) -> Result<()> {
     let stats = Stats::new(wake);
     let (history, history_problem) = History::new(replaying);
     stats.load(settings.bracket);
-    let app = App {
+    let mut app = App {
         tray: Tray::new(&main, settings.accent_rgb())?,
         main,
         settings_time: (modified(settings_path.as_deref()), Instant::now()),
@@ -242,6 +244,7 @@ pub fn run(options: Options) -> Result<()> {
         mouse: None,
         checked_match: None,
         game_seen: None,
+        restart_expected: false,
         tick_ms: 0,
     };
     if let Some(problem) = problem {
@@ -261,7 +264,7 @@ pub fn run(options: Options) -> Result<()> {
             waker.quit();
         });
     } else {
-        check_logging(&app.tray);
+        app.restart_expected = check_logging(&app.tray);
         if app.settings.check_updates {
             look_for_update(app.newer.clone(), wake);
         }
@@ -322,11 +325,13 @@ fn ask_memory(reading: Reading) -> bool {
     os::shell::ask(&text)
 }
 
-fn check_logging(tray: &Tray) {
-    let setup = default_log_config().map(|path| ensure_power_logging(&path));
+/// Returns whether Hearthstone must be restarted first.
+fn check_logging(tray: &Tray) -> bool {
+    let setup = default_log_config().map(|path| ensure_logging(&path));
     match setup {
         Some(Ok(LogSetup::RestartNeeded)) => {
             tray.notify("Game logging is now switched on. Restart Hearthstone once.");
+            return true;
         }
         Some(Err(error)) => tray.notify(&format!("Cannot switch on game logging: {error}")),
         Some(Ok(LogSetup::Ready)) | None => {
@@ -337,6 +342,7 @@ fn check_logging(tray: &Tray) {
             }
         }
     }
+    false
 }
 
 impl App {
@@ -408,7 +414,8 @@ impl App {
                     .is_some_and(|seen| seen.elapsed() >= CLOSE_AFTER)
                 {
                     self.game_seen = None;
-                    if self.settings.close_with_game {
+                    let restart = std::mem::take(&mut self.restart_expected);
+                    if self.settings.close_with_game && !restart {
                         os::shell::quit();
                     }
                 }
