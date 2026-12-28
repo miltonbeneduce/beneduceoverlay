@@ -22,7 +22,7 @@ jobs:
       - name: Memory
         run: cargo test --locked -p overlay -- --ignored --test-threads 1 do_not_leak does_not_leak
       - name: Pictures of all panels
-        run: cargo test --locked -p overlay -- --ignored preview --skip leak
+        run: cargo test --locked -p overlay -- --ignored --test-threads 1 preview --skip leak
       - name: Show in log
         if: always()
         shell: bash
@@ -48,7 +48,7 @@ jobs:
       - name: Memory
         run: cargo test --locked -p overlay -- --ignored --test-threads 1 do_not_leak does_not_leak
       - name: Pictures of all panels
-        run: cargo test --locked -p overlay -- --ignored preview --skip leak
+        run: cargo test --locked -p overlay -- --ignored --test-threads 1 preview --skip leak
       - name: Show in log
         if: always()
         shell: bash
