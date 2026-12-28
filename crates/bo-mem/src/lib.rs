@@ -5,14 +5,9 @@
 //! <https://github.com/hackf5/unityspy>.
 
 mod mono;
-#[cfg(any(windows, target_os = "macos"))]
-#[cfg_attr(target_os = "macos", path = "mac.rs")]
 mod process;
 
-#[cfg(any(windows, target_os = "macos"))]
 pub use process::GameProcess;
-#[cfg(target_os = "macos")]
-pub use process::authorize;
 
 use mono::{Class, Runtime};
 use std::fmt;
@@ -26,9 +21,7 @@ pub trait Memory {
 pub enum Error {
     /// The game is not running, or it closed.
     NotRunning,
-    /// The user has not allowed this program to look into others. Only on a Mac.
-    NotAllowed,
-    /// The system refused the read.
+    /// Windows refused the read.
     Unreadable(u64),
     /// The game's memory does not look as expected, most likely after an update.
     Layout(&'static str),
@@ -38,7 +31,6 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotRunning => write!(f, "Hearthstone is not running"),
-            Self::NotAllowed => write!(f, "macOS does not allow reading the game's memory"),
             Self::Unreadable(address) => write!(f, "cannot read game memory at {address:#x}"),
             Self::Layout(what) => write!(f, "unexpected game memory layout: {what}"),
         }
@@ -103,22 +95,15 @@ impl<M: Memory> Reader<M> {
         if locator == 0 {
             return Ok(None);
         }
-        let services = self.runtime.object_field(memory, locator, "m_services")?;
+        let services = mono::object_field(memory, locator, "m_services")?;
         for info in mono::dictionary_values(memory, services)? {
-            let service = self
-                .runtime
-                .object_field(memory, info, "<Service>k__BackingField")?;
-            if service == 0
-                || !self
-                    .runtime
-                    .class_of(memory, service)?
-                    .is(memory, "NetCache")?
-            {
+            let service = mono::object_field(memory, info, "<Service>k__BackingField")?;
+            if service == 0 || !Class::of(memory, service)?.is(memory, "NetCache")? {
                 continue;
             }
-            let cache = self.runtime.object_field(memory, service, "m_netCache")?;
+            let cache = mono::object_field(memory, service, "m_netCache")?;
             for item in mono::map_values(memory, cache)? {
-                let class = self.runtime.class_of(memory, item)?;
+                let class = Class::of(memory, item)?;
                 if class.is(memory, "NetCacheBaconRatingInfo")? {
                     let field = class.field(memory, name)?;
                     let rating = mono::int(memory, item + u64::from(field.offset))?;
@@ -136,15 +121,13 @@ impl<M: Memory> Reader<M> {
         if state == 0 {
             return Ok(Vec::new());
         }
-        let map = self
-            .runtime
-            .object_field(memory, state, "m_playerInfoMap")?;
+        let map = mono::object_field(memory, state, "m_playerInfoMap")?;
         if map == 0 {
             return Ok(Vec::new());
         }
         let mut players = Vec::new();
         for (seat, info) in mono::int_map(memory, map)? {
-            let name = mono::text(memory, self.runtime.object_field(memory, info, "m_name")?)?;
+            let name = mono::text(memory, mono::object_field(memory, info, "m_name")?)?;
             if let Ok(seat) = u8::try_from(seat)
                 && !name.is_empty()
             {
@@ -268,82 +251,6 @@ mod tests {
     #[test]
     fn reads_the_lobby() {
         assert_eq!(races(game(&[15, 24, 18])), Ok(Some(vec![15, 24, 18])));
-    }
-
-    /// The same game as [`game`], but as it looks on a Mac: another module format, and other
-    /// places in the runtime's own structures.
-    fn mac_game(races: &[i32], code: &[u8]) -> Fake {
-        let mut fake = game(races);
-        for offset in 0..0x600 {
-            fake.0.remove(&(BASE + offset));
-        }
-        // The module asks to be loaded at 0x4000. Its last segment is at 0x5000 in memory, and at
-        // 0x200 in the file.
-        fake.int(BASE, 0xFEED_FACF);
-        fake.int(BASE + 0x10, 3);
-        for (at, name, address, offset) in [
-            (0x20, "__TEXT", 0x4000, 0),
-            (0x68, "__LINKEDIT", 0x5000, 0x200),
-        ] {
-            fake.int(BASE + at, 0x19);
-            fake.int(BASE + at + 4, 0x48);
-            fake.put(BASE + at + 8, &[0; 16]);
-            fake.put(BASE + at + 8, name.as_bytes());
-            fake.pointer(BASE + at + 0x18, address);
-            fake.pointer(BASE + at + 0x28, offset);
-        }
-        for (index, value) in [2, 0x18, 0x240, 3, 0x300, 64].into_iter().enumerate() {
-            fake.int(BASE + 0xB0 + index as u64 * 4, value);
-        }
-        fake.put(BASE + 0x1100, &[0; 64]);
-        fake.put(
-            BASE + 0x1101,
-            b"_mono_get_root_domain_x\0_mono_get_root_domain\0",
-        );
-        for (index, (name, address)) in [(1, 0x4900), (25, 0), (25, 0x4500)].into_iter().enumerate()
-        {
-            fake.pointer(BASE + 0x1040 + index as u64 * 16, name);
-            fake.pointer(BASE + 0x1048 + index as u64 * 16, address);
-        }
-        fake.put(BASE + 0x500, code);
-        fake.pointer(BASE + 0x518, 0x2000);
-        fake.pointer(0x2000 + 0xB0, 0x3000);
-        for (class, name, next) in [(0x7000, "GameStateX", 0x8000), (0x8000, "GameState", 0)] {
-            for offset in 0x48..0x110 {
-                fake.0.remove(&(class + offset));
-            }
-            fake.pointer(class + 0x40, class + 0x200);
-            fake.text(class + 0x200, name);
-            fake.pointer(class + 0x48, class + 0x300);
-            fake.pointer(class + 0x100, next);
-        }
-        fake.pointer(0x8000 + 0x90, 0x9000);
-        fake.int(0x8000 + 0xF8, 2);
-        fake.int(0x8000 + 0x54, 3);
-        fake.pointer(0x8000 + 0xC8, 0xA000);
-        fake
-    }
-
-    #[test]
-    fn reads_the_lobby_on_a_mac() {
-        // push rbp; mov rbp, rsp; mov rax, [rip + 13]; pop rbp; ret
-        let framed = [
-            0x55, 0x48, 0x89, 0xE5, 0x48, 0x8B, 0x05, 13, 0, 0, 0, 0x5D, 0xC3,
-        ];
-        let plain = [0x48, 0x8B, 0x05, 0x11, 0, 0, 0, 0xC3, 0, 0, 0, 0];
-        // adrp x8, 0; ldr x0, [x8, 0x518]; ret
-        let apple = [0x9000_0008_u32, 0xF942_8D00, 0xD65F_03C0].map(u32::to_le_bytes);
-        for code in [&framed[..], &plain, apple.as_flattened()] {
-            let fake = mac_game(&[15, 24], code);
-            assert_eq!(races(fake.clone()), Ok(Some(vec![15, 24])));
-            for address in fake.0.keys() {
-                let mut fake = fake.clone();
-                fake.0.remove(address);
-                let _ = races(fake);
-            }
-        }
-        let other = mac_game(&[15], &[0x90; 12]);
-        assert_eq!(races(other), Err(Error::Layout("mono_get_root_domain")));
     }
 
     /// Adds a class to the made-up game, with fields at the given offsets.
@@ -493,7 +400,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(windows, target_os = "macos"))]
     #[ignore = "needs a running game"]
     fn reads_both_ratings_of_the_running_game() {
         let reader = GameProcess::attach(GameProcess::id().unwrap()).unwrap();

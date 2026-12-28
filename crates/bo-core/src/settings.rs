@@ -1,4 +1,4 @@
-//! User settings, stored as TOML in `settings.toml` in the [data folder](crate::folders::data).
+//! User settings, stored as TOML in `%APPDATA%\BeneduceOverlay\settings.toml`.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -150,7 +150,8 @@ impl Default for Panels {
 }
 
 pub fn default_path() -> Option<PathBuf> {
-    Some(crate::folders::data()?.join("settings.toml"))
+    std::env::var_os("APPDATA")
+        .map(|root| PathBuf::from(root).join("BeneduceOverlay/settings.toml"))
 }
 
 impl Settings {

@@ -1,0 +1,19 @@
+{
+  "friendly": {
+    "tavern_tier": 5,
+    "hero_health": 13,
+    "minions": [
+      { "attack": 9, "health": 2, "tier": 5 },
+      { "attack": 1, "health": 10, "tier": 4 }
+    ]
+  },
+  "opponent": {
+    "tavern_tier": 5,
+    "hero_health": 13,
+    "minions": [
+      { "attack": 9, "health": 2, "tier": 5 },
+      { "attack": 1, "health": 10, "tier": 4 }
+    ]
+  },
+  "damage_cap": 15
+}

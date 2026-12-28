@@ -182,10 +182,9 @@ impl File {
             let state = if allowed == Some(true) { "on" } else { "off" };
             ui.label(format!("{name}: {state}"));
         }
-        ui.label(muted(format!(
-            "Change this in the overlay's {}, which also explains the risk.",
-            crate::os::MENU
-        )));
+        ui.label(muted(
+            "Change this in the overlay's tray menu, which also explains the risk.",
+        ));
     }
 }
 

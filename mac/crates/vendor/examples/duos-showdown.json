@@ -1,0 +1,43 @@
+{
+  "friendly": {
+    "effective_health": 15,
+    "warbands": [
+      {
+        "tavern_tier": 4,
+        "minions": [
+          { "attack": 7, "health": 5, "tier": 4, "keywords": ["divine_shield"] },
+          { "attack": 3, "health": 8, "tier": 2, "keywords": ["taunt"] }
+        ]
+      },
+      {
+        "tavern_tier": 5,
+        "minions": [
+          { "attack": 8, "health": 8, "tier": 4 },
+          { "attack": 4, "health": 4, "tier": 3, "keywords": ["reborn"], "reborn_attack": 2 },
+          { "attack": 2, "health": 3, "tier": 2 }
+        ]
+      }
+    ]
+  },
+  "opponent": {
+    "effective_health": 12,
+    "warbands": [
+      {
+        "tavern_tier": 4,
+        "minions": [
+          { "attack": 8, "health": 6, "tier": 4 },
+          { "attack": 3, "health": 5, "tier": 3 }
+        ]
+      },
+      {
+        "tavern_tier": 5,
+        "minions": [
+          { "attack": 6, "health": 6, "tier": 4, "keywords": ["divine_shield"] },
+          { "attack": 5, "health": 3, "tier": 3, "deathrattle": { "attack": 2, "health": 2, "tier": 1, "count": 2 } },
+          { "attack": 2, "health": 5, "tier": 2, "keywords": ["taunt"] }
+        ]
+      }
+    ]
+  },
+  "damage_cap": 15
+}

@@ -1,7 +1,7 @@
 # Beneduce Overlay
 
-A free overlay for Hearthstone **Battlegrounds** (Solo and Duos) on Windows and macOS. It shows
-statistics while you play and keeps a history of your matches. It never plays for you.
+A free overlay for Hearthstone **Battlegrounds** (Solo and Duos) on Windows. It shows statistics
+while you play and keeps a history of your matches. It never plays for you.
 
 **[Download the latest version](https://github.com/miltonbeneduce/beneduceoverlay/releases/latest)**
 
@@ -9,10 +9,8 @@ statistics while you play and keeps a history of your matches. It never plays fo
 
 ## Get started
 
-### On Windows
-
 1. **[Download](https://github.com/miltonbeneduce/beneduceoverlay/releases/latest)** the file
-   `BeneduceOverlay-….zip` (without `mac`) under "Assets".
+   `BeneduceOverlay-….zip` under "Assets".
 2. Extract the zip anywhere.
 3. Start `beneduce-overlay.exe`. If Windows warns about an unknown publisher, click
    "More info", then "Run anyway".
@@ -21,21 +19,6 @@ statistics while you play and keeps a history of your matches. It never plays fo
 5. Play Battlegrounds. The overlay appears by itself.
 
 Right-click the tray icon beside the clock for settings, match history and game review.
-
-### On a Mac
-
-Needs macOS 12 or newer, with an Intel or Apple processor.
-
-1. **[Download](https://github.com/miltonbeneduce/beneduceoverlay/releases/latest)** the file
-   `BeneduceOverlay-…-mac.zip` under "Assets", and open it.
-2. Drag **Beneduce Overlay** to your Applications folder and start it.
-3. macOS blocks it the first time, because the app is not registered with Apple. Open
-   **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
-4. If the overlay asks you to restart Hearthstone, do that once.
-5. Play Battlegrounds, in a window or in full screen. The overlay appears by itself.
-
-Click the icon in the menu bar for settings, match history and game review. This is what the rest of
-this page calls the tray menu. Everything works as on Windows, also the shortcut **Ctrl+F**.
 
 ## During a match
 
@@ -91,7 +74,7 @@ the deity from your last fight against them. Only things you have already seen a
 
 ![The panels for the last match and the lobby ratings](docs/images/panels.png)
 
-A picture of your final board is saved in the folder `Beneduce Overlay` in your pictures after each match.
+A picture of your final board is saved in `Pictures\Beneduce Overlay` after each match.
 
 ![A saved picture of a final board](docs/images/final-board.png)
 
@@ -118,9 +101,8 @@ and those of your favorites forever.
 
 ## Privacy and safety
 
-- **Your data stays on your computer.** History and settings are in `%APPDATA%\BeneduceOverlay`, or
-  in `~/Library/Application Support/BeneduceOverlay` on a Mac. There is no account and nothing about
-  your matches is sent anywhere.
+- **Your data stays on your PC.** History and settings are in `%APPDATA%\BeneduceOverlay`. There is no
+  account and nothing about your matches is sent anywhere.
 - **What it downloads:** statistics from Firestone, card data and pictures from HearthstoneJSON, the
   public leaderboard from Blizzard, and once a day the number of the latest version from GitHub.
 - **It reads the game's log.** To switch that log on, it changes one Hearthstone settings file,
@@ -128,8 +110,7 @@ and those of your favorites forever.
 - **Reading the game's memory is optional.** The overlay asks before it does this, and works without
   it. It is used for the minion types in your lobby, and for ratings and names. Blizzard's rules do
   not allow programs that read the game's memory, so decide for yourself. You can change your answer
-  in the tray menu. On a Mac, macOS may also ask for your password before it lets one program read
-  the memory of another.
+  in the tray menu.
 
 ## Problems
 
@@ -143,8 +124,7 @@ and those of your favorites forever.
 history is kept, but once a new version has opened it, older versions can no longer read it.
 
 **Removing:** delete the extracted folder. To remove your history and settings too, delete
-`%APPDATA%\BeneduceOverlay` and `%LOCALAPPDATA%\BeneduceOverlay`. On a Mac, delete the app, and
-`BeneduceOverlay` in `~/Library/Application Support` and `~/Library/Caches`.
+`%APPDATA%\BeneduceOverlay` and `%LOCALAPPDATA%\BeneduceOverlay`.
 
 ## Build it yourself
 
@@ -155,7 +135,7 @@ cargo test
 powershell -ExecutionPolicy Bypass -File scripts\release.ps1
 ```
 
-The second command creates the zip in `target\dist`. On a Mac, it is `scripts/release-mac.sh`.
+The second command creates the zip in `target\dist`.
 
 ---
 

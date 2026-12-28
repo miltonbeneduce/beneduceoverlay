@@ -13,11 +13,6 @@ pub enum LoggingUpdate {
 }
 
 pub fn default_log_config() -> Option<PathBuf> {
-    // Local change: where the game keeps this file on a Mac.
-    if cfg!(target_os = "macos") {
-        let preferences = env::home_dir()?.join("Library/Preferences");
-        return Some(preferences.join("Blizzard/Hearthstone/log.config"));
-    }
     env::var_os("LOCALAPPDATA")
         .map(|path| PathBuf::from(path).join("Blizzard/Hearthstone/log.config"))
 }
@@ -43,48 +38,9 @@ pub fn discover_logs() -> Option<PathBuf> {
             }
         }
     }
-    #[cfg(target_os = "macos")]
-    return mac_install().map(|folder| folder.join("Logs"));
-    #[cfg(not(target_os = "macos"))]
     env::var_os("ProgramFiles(x86)")
         .map(|path| PathBuf::from(path).join("Hearthstone/Logs"))
         .filter(|path| path.is_dir())
-}
-
-/// Local change: finds the game on a Mac.
-///
-/// The folder with `Hearthstone.app`, if the game already wrote logs there.
-#[cfg(target_os = "macos")]
-fn mac_install() -> Option<PathBuf> {
-    use std::{
-        process::Command,
-        sync::Mutex,
-        time::{Duration, Instant},
-    };
-    let has_logs = |folder: &PathBuf| folder.join("Logs").is_dir();
-    let usual = PathBuf::from("/Applications/Hearthstone");
-    if has_logs(&usual) {
-        return Some(usual);
-    }
-    // Asking Spotlight starts a program, so do that only now and then.
-    static FOUND: Mutex<Option<(Instant, Option<PathBuf>)>> = Mutex::new(None);
-    let mut found = FOUND.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some((asked, folder)) = &*found
-        && asked.elapsed() < Duration::from_secs(30)
-    {
-        return folder.clone().filter(has_logs);
-    }
-    let answer = Command::new("/usr/bin/mdfind")
-        .arg("kMDItemCFBundleIdentifier == 'unity.Blizzard Entertainment.Hearthstone'")
-        .output();
-    let folder = answer.ok().and_then(|answer| {
-        String::from_utf8_lossy(&answer.stdout)
-            .lines()
-            .filter_map(|app| Some(Path::new(app).parent()?.to_owned()))
-            .find(has_logs)
-    });
-    *found = Some((Instant::now(), folder.clone()));
-    folder
 }
 
 pub fn configure_logging(path: &Path) -> io::Result<LoggingUpdate> {

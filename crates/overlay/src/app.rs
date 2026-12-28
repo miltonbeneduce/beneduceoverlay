@@ -11,12 +11,6 @@ use crate::{
     lobby::Lobby,
     odds::{LuckPanel, OddsPanel, Simulator},
     opponents::{self, Details, Labels},
-    os::{
-        self,
-        shell::Main,
-        tray::Tray,
-        window::{self, GameId, GameState, GameWindow, Panel, PanelId},
-    },
     pictures::{Pictures, User},
     profile::Profile,
     ratings::Ratings,
@@ -25,7 +19,8 @@ use crate::{
     source::{self, Latest, Shared},
     stats::Stats,
     table::{self, Buffs, Season},
-    tray::{Command, Menu},
+    tray::{self, Command, Menu, Tray, WM_TRAY},
+    window::{self, GameState, GameWindow, Panel},
 };
 use anyhow::{Context, Result};
 use bg_log_watcher::{default_log_config, discover_logs};
@@ -43,18 +38,52 @@ use bo_data::{
 };
 use std::{
     cell::RefCell,
+    ffi::OsStr,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
     time::{Duration, Instant, SystemTime},
 };
+use windows::{
+    Win32::{
+        Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM},
+        System::{
+            LibraryLoader::GetModuleHandleW, SystemInformation::GetLocalTime,
+            Threading::CreateMutexW,
+        },
+        UI::{
+            Controls::WM_MOUSELEAVE,
+            HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
+            Input::Ime::ImmDisableIME,
+            Input::KeyboardAndMouse::{
+                MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, TME_LEAVE, TRACKMOUSEEVENT,
+                TrackMouseEvent, UnregisterHotKey,
+            },
+            Shell::ShellExecuteW,
+            WindowsAndMessaging::{
+                CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, IDC_HAND, IDYES,
+                LoadCursorW, MA_NOACTIVATE, MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND,
+                MB_YESNO, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
+                RegisterWindowMessageW, SW_SHOWNORMAL, SetTimer, TranslateMessage, WINDOW_EX_STYLE,
+                WM_APP, WM_CHAR, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDOWN,
+                WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP,
+                WM_TIMER, WNDCLASSW, WS_POPUP,
+            },
+        },
+    },
+    core::{HSTRING, PCWSTR, w},
+};
 
+const CLASS: PCWSTR = w!("BeneduceOverlay");
+const WM_UPDATE: u32 = WM_APP + 2;
+const TICK: usize = 1;
+const SEARCH_KEY: i32 = 1;
 /// How often the overlay checks where the game window is.
 const ACTIVE_MS: u32 = 100;
 const WAITING_MS: u32 = 1000;
 const CLOSE_AFTER: Duration = Duration::from_secs(5);
 
 struct App {
-    main: Main,
+    hwnd: HWND,
     settings: Settings,
     /// `None` keeps settings in memory only, so a broken file is never overwritten.
     settings_path: Option<PathBuf>,
@@ -100,9 +129,9 @@ struct App {
     /// Whether the search key belongs to this program right now. `None` if another one has it.
     search_key: Option<bool>,
     /// The game's window, to give the focus back to.
-    game: Option<GameId>,
+    game: Option<HWND>,
     /// The panel under the mouse, and the position inside it.
-    mouse: Option<(PanelId, (i32, i32))>,
+    mouse: Option<(HWND, (i32, i32))>,
     /// The match the statistics were last checked for.
     checked_match: Option<u64>,
     tray: Tray,
@@ -120,7 +149,7 @@ struct Slot<T> {
 impl<T: PartialEq> Slot<T> {
     fn new(clickable: bool) -> Result<Self> {
         Ok(Self {
-            panel: Panel::new(clickable)?,
+            panel: Panel::new(CLASS, clickable)?,
             shown: None,
             size: (0, 0),
         })
@@ -160,13 +189,19 @@ fn with_app<T>(run: impl FnOnce(&mut App) -> T) -> Option<T> {
 }
 
 pub fn run(options: Options) -> Result<()> {
-    os::shell::prepare();
+    // SAFETY: called first, before any window exists.
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        // Otherwise typing into the card search opens helper windows for other scripts.
+        let _ = ImmDisableIME(u32::MAX);
+    }
     let replaying = options.replay.is_some();
-    if !os::shell::first_instance("Running")? && !replaying {
-        anyhow::bail!(
-            "Beneduce Overlay is already running. Look for its icon in the {}.",
-            os::BAR
-        );
+    // The mutex handle stays open until the process ends.
+    // SAFETY: the name is a valid null-terminated string.
+    let _instance = unsafe { CreateMutexW(None, false, w!("BeneduceOverlay.Running"))? };
+    // SAFETY: reads the error set by the call above.
+    if !replaying && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        anyhow::bail!("Beneduce Overlay is already running. Look for its icon in the tray.");
     }
 
     let path = settings::default_path();
@@ -191,19 +226,16 @@ pub fn run(options: Options) -> Result<()> {
         settings.save(path).context("cannot save settings")?;
     }
 
-    if settings.read_memory == Some(true) || settings.read_rating == Some(true) {
-        os::shell::allow_reading();
-    }
-    let main = Main::new()?;
-    let waker = main.waker();
-    let wake = move || waker.wake();
+    let hwnd = create_window()?;
+    let target = hwnd.0 as isize;
+    let wake = move || post(target, WM_UPDATE);
     let shared = Shared::new();
     let stats = Stats::new(wake);
     let (history, history_problem) = History::new(replaying);
     stats.load(settings.bracket);
     let app = App {
-        tray: Tray::new(&main, settings.accent_rgb())?,
-        main,
+        hwnd,
+        tray: Tray::new(hwnd, settings.accent_rgb())?,
         settings_time: (modified(settings_path.as_deref()), Instant::now()),
         settings_valid: true,
         newer: Arc::default(),
@@ -260,7 +292,7 @@ pub fn run(options: Options) -> Result<()> {
             if let Err(error) = result {
                 eprintln!("replay failed: {error}");
             }
-            waker.quit();
+            post(target, WM_DESTROY);
         });
     } else {
         check_logging(&app.tray);
@@ -273,11 +305,56 @@ pub fn run(options: Options) -> Result<()> {
 
     APP.with(|slot| *slot.borrow_mut() = Some(app));
     with_app(App::tick);
-    os::shell::run();
+    let mut message = MSG::default();
+    // SAFETY: standard message loop; `message` outlives every call.
+    unsafe {
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
     // Dropping the app removes the tray icon and the panel.
     let app = APP.with(|slot| slot.borrow_mut().take());
     drop(app);
     Ok(())
+}
+
+fn post(target: isize, message: u32) {
+    // SAFETY: posting to a closed window fails harmlessly.
+    let _ = unsafe { PostMessageW(Some(HWND(target as *mut _)), message, WPARAM(0), LPARAM(0)) };
+}
+
+fn create_window() -> Result<HWND> {
+    // SAFETY: the class name and window procedure stay valid for the whole process.
+    unsafe {
+        let instance = GetModuleHandleW(None)?.into();
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance,
+            lpszClassName: CLASS,
+            // Only panels that can be clicked ever show it.
+            hCursor: LoadCursorW(None, IDC_HAND)?,
+            ..Default::default()
+        };
+        if RegisterClassW(&class) == 0 {
+            return Err(windows::core::Error::from_thread()).context("cannot register window");
+        }
+        // Never shown. It owns the tray icon and receives messages.
+        Ok(CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            CLASS,
+            w!("Beneduce Overlay"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(instance),
+            None,
+        )?)
+    }
 }
 
 /// What the user is asked to allow.
@@ -303,25 +380,31 @@ fn ask_memory(reading: Reading) -> bool {
     };
     let without = match reading {
         Reading::Ratings => "Your rating and that of your opponents is then not shown.",
-        _ => &format!(
+        _ => {
             "The types are then worked out from Bob's shop during the first turns, or you can pick \
-             them in the {} menu. Ratings are not shown.",
-            os::BAR
-        ),
+             them in the tray menu. Ratings are not shown."
+        }
     };
     let text = format!(
         "Hearthstone does not write everything to its log. Beneduce Overlay can read this from the \
          game's memory instead: {what}.\n\n\
          It only reads and never changes anything in the game, and nothing it reads leaves this \
-         {}. Still, Blizzard's rules do not allow programs that read the game's memory. We know of \
+         PC. Still, Blizzard's rules do not allow programs that read the game's memory. We know of \
          no bans for overlays like this, but the risk is not zero and it is yours.\n\n\
          If you choose No, everything else still works. {without}\n\n\
-         You can change this in the {} menu at any time.\n\n\
-         Allow reading this from memory?",
-        os::COMPUTER,
-        os::BAR
+         You can change this in the tray menu at any time.\n\n\
+         Allow reading this from memory?"
     );
-    os::shell::ask(&text)
+    // SAFETY: both strings are valid and null-terminated.
+    let answer = unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(text),
+            w!("Beneduce Overlay"),
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+        )
+    };
+    answer == IDYES
 }
 
 fn check_logging(tray: &Tray) {
@@ -379,8 +462,7 @@ impl App {
         {
             self.told_newer = true;
             self.tray.notify(&format!(
-                "Version {version} is available. You can download it from the {} menu.",
-                os::BAR
+                "Version {version} is available. You can download it from the tray menu."
             ));
         }
         let game = self.find_game();
@@ -391,7 +473,8 @@ impl App {
         };
         if interval != self.tick_ms {
             self.tick_ms = interval;
-            self.main.set_timer(interval);
+            // SAFETY: replaces this window's own timer.
+            unsafe { SetTimer(Some(self.hwnd), TICK, interval, None) };
         }
         if let Err(error) = self.refresh(game) {
             eprintln!("drawing failed: {error:#}");
@@ -411,7 +494,8 @@ impl App {
                 {
                     self.game_seen = None;
                     if self.settings.close_with_game {
-                        os::shell::quit();
+                        // SAFETY: ends this thread's message loop.
+                        unsafe { PostQuitMessage(0) };
                     }
                 }
                 None
@@ -422,7 +506,7 @@ impl App {
             }
             GameState::Open(mut game) => {
                 self.game_seen = Some(Instant::now());
-                self.game = Some(game.id);
+                self.game = Some(game.hwnd);
                 game.foreground |= self.browser.panel.has_focus();
                 (game.foreground || !self.settings.hide_in_background).then_some(game)
             }
@@ -476,7 +560,7 @@ impl App {
         let now = if self.replaying {
             latest.clock
         } else {
-            os::shell::now().milliseconds()
+            local_time_ms()
         };
         let scale = layout::scale(game.area, self.settings.scale);
         // APM changes with every tick of the clock, so only look at whole seconds.
@@ -629,12 +713,12 @@ impl App {
             |content| content.draw(painter),
             |size| layout::beside(game.area, list, down, size, scale),
         )?;
-        // Not every system reports that the mouse left a panel that disappeared.
+        // Windows does not report that the mouse left a panel that disappeared.
         let panels = [&self.comps.panel, &self.bar.panel, &self.browser.panel];
-        if let Some((id, _)) = self.mouse
+        if let Some((hwnd, _)) = self.mouse
             && !panels
                 .iter()
-                .any(|panel| panel.is(id) && panel.is_visible())
+                .any(|panel| panel.is(hwnd) && panel.is_visible())
         {
             self.mouse = None;
         }
@@ -643,7 +727,7 @@ impl App {
 
     fn mouse_in(&self, panel: &Panel) -> Option<(i32, i32)> {
         self.mouse
-            .filter(|(id, _)| panel.is(*id))
+            .filter(|(hwnd, _)| panel.is(*hwnd))
             .map(|(_, position)| position)
     }
 
@@ -715,7 +799,7 @@ impl App {
         };
         if browser.is_none() && typing {
             // The match ended while the user was typing.
-            window::focus(game.id);
+            window::focus(game.hwnd);
         }
         self.browser.update(
             browser,
@@ -727,14 +811,20 @@ impl App {
     /// Takes Ctrl+F only while the game is in front and a match runs, so it works everywhere else.
     fn follow_search_key(&mut self, wanted: bool) {
         let wanted = wanted && self.settings.panels.search && !self.replaying;
-        if self
-            .search_key
-            .is_none_or(|registered| registered == wanted)
-        {
+        let Some(registered) = self.search_key.filter(|&registered| registered != wanted) else {
             return;
+        };
+        // SAFETY: the window belongs to this thread and outlives the registration.
+        unsafe {
+            if registered {
+                let _ = UnregisterHotKey(Some(self.hwnd), SEARCH_KEY);
+                self.search_key = Some(false);
+                return;
+            }
+            let keys = MOD_CONTROL | MOD_NOREPEAT;
+            let result = RegisterHotKey(Some(self.hwnd), SEARCH_KEY, keys, u32::from(b'F'));
+            self.search_key = result.is_ok().then_some(true);
         }
-        let taken = self.main.search_key(wanted);
-        self.search_key = (taken || !wanted).then_some(wanted);
         if self.search_key.is_none() {
             self.tray
                 .notify("Another program uses Ctrl+F, so it does not open the card search.");
@@ -758,8 +848,8 @@ impl App {
         }
     }
 
-    fn typed(&mut self, id: PanelId, letter: char) {
-        if !self.browser.panel.is(id) {
+    fn typed(&mut self, hwnd: HWND, letter: char) {
+        if !self.browser.panel.is(hwnd) {
             return;
         }
         let Some((_, open, page)) = &mut self.browse else {
@@ -778,8 +868,8 @@ impl App {
         self.tick();
     }
 
-    fn turn_page(&mut self, id: PanelId, forward: bool) {
-        if self.browser.panel.is(id)
+    fn turn_page(&mut self, hwnd: HWND, forward: bool) {
+        if self.browser.panel.is(hwnd)
             && let Some(browser::Click::Page(page)) =
                 self.browser.shown.as_ref().and_then(|b| b.turned(forward))
         {
@@ -807,9 +897,9 @@ impl App {
             let region = latest.region.as_deref();
             self.profile.load_ranks(region, latest.view.duos);
         }
-        let waker = self.main.waker();
-        self.history.import(data, move || waker.wake());
-        let now = os::shell::now().to_string();
+        let target = self.hwnd.0 as isize;
+        self.history.import(data, move || post(target, WM_UPDATE));
+        let now = local_time();
         self.history.follow(
             &latest.view,
             stage,
@@ -825,7 +915,7 @@ impl App {
             && let Some(game) = &latest.view.finished
         {
             let odds = |fight| Some((*self.simulator.odds(&latest.view, fight)??).clone());
-            let wake = move || waker.wake();
+            let wake = move || post(target, WM_UPDATE);
             let id = latest.view.id;
             self.coach.follow(id, game, odds, data, wake);
         }
@@ -896,22 +986,30 @@ impl App {
         )
     }
 
-    fn mouse_moved(&mut self, id: PanelId, position: Option<(i32, i32)>) {
-        let before = self.mouse.filter(|(other, _)| *other == id);
-        let now = position.map(|position| (id, position));
+    fn mouse_moved(&mut self, hwnd: HWND, position: Option<(i32, i32)>) {
+        let before = self.mouse.filter(|(other, _)| *other == hwnd);
+        let now = position.map(|position| (hwnd, position));
         let clickable = [&self.comps.panel, &self.bar.panel, &self.browser.panel];
-        if before == now || !clickable.iter().any(|panel| panel.is(id)) {
+        if before == now || !clickable.iter().any(|panel| panel.is(hwnd)) {
             return;
         }
         if before.is_none() {
-            window::report_leaving(id);
+            // Asks Windows for one WM_MOUSELEAVE.
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            // SAFETY: `track` is fully initialised and outlives the call.
+            let _ = unsafe { TrackMouseEvent(&mut track) };
         }
         self.mouse = now;
         self.tick();
     }
 
-    fn clicked(&mut self, id: PanelId, position: (i32, i32)) {
-        if self.bar.panel.is(id) {
+    fn clicked(&mut self, hwnd: HWND, position: (i32, i32)) {
+        if self.bar.panel.is(hwnd) {
             let Some(open) = self.bar.shown.as_ref().and_then(|b| b.click(position)) else {
                 return;
             };
@@ -920,7 +1018,7 @@ impl App {
             self.browse((!close).then_some(open));
             return;
         }
-        if self.browser.panel.is(id) {
+        if self.browser.panel.is(hwnd) {
             let click = self.browser.shown.as_ref().and_then(|b| b.click(position));
             match click {
                 Some(browser::Click::Open(open)) => self.browse(Some(open)),
@@ -930,7 +1028,7 @@ impl App {
             }
             return;
         }
-        if !self.comps.panel.is(id) {
+        if !self.comps.panel.is(hwnd) {
             return;
         }
         let click = self
@@ -1009,18 +1107,19 @@ impl App {
             Command::ToggleBackground => self.settings.hide_in_background ^= true,
             Command::OpenSettings => {}
             Command::Companion => {
-                if let Err(error) = os::shell::open_companion() {
+                if let Err(error) = open_companion() {
                     self.tray
                         .notify(&format!("The window cannot be opened: {error:#}"));
                 }
                 return;
             }
             Command::Download => {
-                os::shell::open(concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest"));
+                open(concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest"));
                 return;
             }
             Command::Quit => {
-                os::shell::quit();
+                // SAFETY: ends this thread's message loop.
+                unsafe { PostQuitMessage(0) };
                 return;
             }
         }
@@ -1035,7 +1134,7 @@ impl App {
         if command == Command::OpenSettings
             && let Some(folder) = settings::default_path().as_deref().and_then(|p| p.parent())
         {
-            os::shell::open(folder);
+            open(folder);
         }
         self.tick();
     }
@@ -1043,6 +1142,30 @@ impl App {
 
 fn modified(file: Option<&Path>) -> Option<SystemTime> {
     file?.metadata().ok()?.modified().ok()
+}
+
+/// Opens a folder in Explorer or a page in the browser.
+fn open(target: impl AsRef<OsStr>) {
+    // SAFETY: all strings are valid and null-terminated.
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(target.as_ref()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+/// The history window is a program of its own beside this one.
+fn open_companion() -> Result<()> {
+    let program = std::env::current_exe()?.with_file_name("beneduce-companion.exe");
+    std::process::Command::new(&program)
+        .spawn()
+        .with_context(|| format!("cannot start {}", program.display()))?;
+    Ok(())
 }
 
 /// Asks in the background and only writes down that there is a newer version.
@@ -1063,83 +1186,104 @@ fn look_for_update(newer: Arc<OnceLock<String>>, wake: impl Fn() + Send + 'stati
     });
 }
 
-/// What the systems tell this program. Panels are named by their id, and positions are pixels from
-/// the top left corner of the panel.
-#[derive(Debug, Clone, Copy)]
-pub enum Event {
-    /// The timer ran, or another thread has news.
-    Tick,
-    /// The tray icon was clicked.
-    Menu,
-    /// Something in the tray menu was chosen after the menu had closed.
-    #[cfg_attr(windows, expect(dead_code))]
-    Chosen(Command),
-    MouseMoved(PanelId, (i32, i32)),
-    MouseLeft(PanelId),
-    /// A button went down.
-    Clicked(PanelId, (i32, i32)),
-    /// The mouse wheel, and whether it was turned down.
-    Turned(PanelId, bool),
-    Typed(PanelId, char),
-    SearchKey,
+/// Local date and time as `2026-12-22 23:27:00`.
+fn local_time() -> String {
+    // SAFETY: no arguments.
+    let now = unsafe { GetLocalTime() };
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond
+    )
 }
 
-pub fn handle(event: Event) {
-    match event {
-        Event::Tick => with_app(App::tick),
-        Event::Menu => {
-            open_menu();
-            None
-        }
-        Event::Chosen(command) => {
-            chosen(command);
-            None
-        }
-        Event::MouseMoved(id, position) => with_app(|app| app.mouse_moved(id, Some(position))),
-        Event::MouseLeft(id) => with_app(|app| app.mouse_moved(id, None)),
-        Event::Clicked(id, position) => with_app(|app| app.clicked(id, position)),
-        Event::Turned(id, down) => with_app(|app| app.turn_page(id, down)),
-        Event::Typed(id, letter) => with_app(|app| app.typed(id, letter)),
-        Event::SearchKey => with_app(|app| app.browse(Some(Open::Search(String::new())))),
-    };
+fn local_time_ms() -> u32 {
+    // SAFETY: no arguments.
+    let now = unsafe { GetLocalTime() };
+    ((u32::from(now.wHour) * 60 + u32::from(now.wMinute)) * 60 + u32::from(now.wSecond)) * 1000
+        + u32::from(now.wMilliseconds)
 }
 
-/// Whether this is the window that ends the program when it closes.
-#[cfg(windows)]
-pub fn is_main(window: PanelId) -> bool {
-    with_app(|app| app.main.0 == window) == Some(true)
-}
-
-/// Puts the tray icon back after the system forgot it.
-#[cfg(windows)]
-pub fn restore_tray() {
-    with_app(|app| app.tray.add());
-}
-
-fn open_menu() {
+fn open_menu(hwnd: HWND) {
     // The app is not borrowed while the menu runs, so the overlay keeps updating behind it.
-    let Some((menu, place)) = with_app(|app| (app.menu(), app.tray.place())) else {
+    let Some(menu) = with_app(App::menu) else {
         return;
     };
-    match os::tray::menu(place, &menu.items()) {
-        Ok(Some(command)) => chosen(command),
+    match tray::menu(hwnd, &menu) {
+        Ok(Some(command)) => {
+            // Switching it on needs the same informed choice as on the first start.
+            let reading = match command {
+                Command::ReadMemory(true) => Some(Reading::Types),
+                Command::ReadRating(true) => Some(Reading::Ratings),
+                _ => None,
+            };
+            if reading.is_some_and(|reading| !ask_memory(reading)) {
+                return;
+            }
+            with_app(|app| app.command(command));
+        }
         Ok(None) => {}
         Err(error) => eprintln!("menu failed: {error:#}"),
     }
 }
 
-fn chosen(command: Command) {
-    // Switching it on needs the same informed choice as on the first start.
-    let reading = match command {
-        Command::ReadMemory(true) => Some(Reading::Types),
-        Command::ReadRating(true) => Some(Reading::Ratings),
-        _ => None,
-    };
-    if let Some(reading) = reading {
-        if !ask_memory(reading) {
-            return;
+/// Sent by Explorer when the taskbar is created again.
+fn taskbar_created() -> u32 {
+    static MESSAGE: OnceLock<u32> = OnceLock::new();
+    // SAFETY: the name is a valid null-terminated string.
+    *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
+}
+
+/// Mouse position in a message, relative to the window.
+fn position(l: LPARAM) -> (i32, i32) {
+    let [x, y] = [l.0, l.0 >> 16].map(|value| i32::from(value as i16));
+    (x, y)
+}
+
+extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match message {
+        WM_TIMER | WM_UPDATE => {
+            with_app(App::tick);
         }
-        os::shell::allow_reading();
+        WM_TRAY if matches!(l.0 as u32, WM_LBUTTONUP | WM_RBUTTONUP | WM_CONTEXTMENU) => {
+            open_menu(hwnd);
+        }
+        WM_MOUSEMOVE => {
+            with_app(|app| app.mouse_moved(hwnd, Some(position(l))));
+        }
+        WM_MOUSELEAVE => {
+            with_app(|app| app.mouse_moved(hwnd, None));
+        }
+        // The press decides, so dropping a dragged card on the panel does nothing.
+        WM_LBUTTONDOWN => {
+            with_app(|app| app.clicked(hwnd, position(l)));
+        }
+        WM_MOUSEWHEEL => {
+            let down = ((w.0 >> 16) as u16 as i16) < 0;
+            with_app(|app| app.turn_page(hwnd, down));
+        }
+        WM_CHAR => {
+            // Letters outside the basic plane come in two parts, and no card needs them.
+            if let Some(letter) = char::from_u32(w.0 as u32) {
+                with_app(|app| app.typed(hwnd, letter));
+            }
+        }
+        WM_HOTKEY => {
+            with_app(|app| app.browse(Some(Open::Search(String::new()))));
+        }
+        // The game keeps the focus.
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_DESTROY => {
+            // Panels share this procedure, and only the main window ends the program.
+            if with_app(|app| app.hwnd == hwnd) == Some(true) {
+                // SAFETY: ends this thread's message loop.
+                unsafe { PostQuitMessage(0) };
+            }
+        }
+        _ if message == taskbar_created() => {
+            with_app(|app| app.tray.add());
+        }
+        // SAFETY: passes the unchanged arguments on.
+        _ => return unsafe { DefWindowProcW(hwnd, message, w, l) },
     }
-    with_app(|app| app.command(command));
+    LRESULT(0)
 }

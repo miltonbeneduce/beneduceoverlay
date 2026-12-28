@@ -1,0 +1,4 @@
+# Combat replay fixtures
+
+- `flittering-bat.log` preserves the first-attack boards, Rally summon, attacks, and signed hero damage from an archived Solo round. The fixture replaces the match header, timestamps, names and entity identifiers, and omits unrelated events. The hero Health and Armor are represented by their effective totals. As in the original replay audit, the observed damage should appear among the simulator outcomes.
+- `leeroy-late-board.log` preserves a late Solo round’s first-attack boards, attack side, friendly Undead counters, and final uncapped hero damage. It reconstructs the header from anonymized inputs and omits intervening strikes. The audit checks that the logged damage is possible over the seeded trials. Separate controlled combat tests check Leeroy’s lethal-hit attribution.

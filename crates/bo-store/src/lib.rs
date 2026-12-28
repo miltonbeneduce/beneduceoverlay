@@ -1,4 +1,4 @@
-//! The history of finished matches, in one SQLite file on this computer.
+//! The history of finished matches, in one SQLite file on this PC.
 
 pub mod import;
 
@@ -203,7 +203,7 @@ pub struct Average {
 }
 
 pub fn default_path() -> Option<PathBuf> {
-    Some(bo_core::folders::data()?.join("history.db"))
+    std::env::var_os("APPDATA").map(|root| PathBuf::from(root).join("BeneduceOverlay/history.db"))
 }
 
 pub struct Store(Connection);

@@ -3,7 +3,6 @@
 use crate::{
     canvas::{Art, BACKGROUND, BORDER, Bitmap, Color, MUTED, Painter, TEXT, Text},
     odds::whole,
-    os,
     pictures::{self, RATIO},
 };
 use anyhow::{Context, Result};
@@ -24,6 +23,10 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     thread,
+};
+use windows::Win32::{
+    System::Com::CoTaskMemFree,
+    UI::Shell::{FOLDERID_Pictures, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
 };
 
 const WIDTH: f32 = 250.0;
@@ -255,7 +258,7 @@ impl Photo {
         thread::spawn(move || {
             let saved = (|| {
                 let cards = Store::new(Store::default_folder().context("no place for cards")?);
-                let folder = os::shell::pictures_folder()?.join("Beneduce Overlay");
+                let folder = pictures_folder()?.join("Beneduce Overlay");
                 self.save_in(&folder, &cards)
             })();
             if let Err(error) = saved {
@@ -409,6 +412,17 @@ fn sign(size: u32, accent: [f32; 3]) -> Art {
         width: size,
         height: size,
         pixels: premultiplied.collect(),
+    }
+}
+
+/// Where Windows keeps this user's pictures, which may be in OneDrive.
+fn pictures_folder() -> Result<PathBuf> {
+    // SAFETY: the returned string is copied and then freed once.
+    unsafe {
+        let path = SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None)?;
+        let folder = path.to_string();
+        CoTaskMemFree(Some(path.0.cast_const().cast()));
+        Ok(folder?.into())
     }
 }
 

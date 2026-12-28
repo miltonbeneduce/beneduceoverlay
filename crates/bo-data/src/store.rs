@@ -84,9 +84,10 @@ impl Store {
         }
     }
 
-    /// In the [local folder](bo_core::folders::local) of this program.
+    /// `%LOCALAPPDATA%\BeneduceOverlay\cache`
     pub fn default_folder() -> Option<PathBuf> {
-        Some(bo_core::folders::local()?.join("cache"))
+        let base = std::env::var_os("LOCALAPPDATA")?;
+        Some(Path::new(&base).join("BeneduceOverlay").join("cache"))
     }
 
     /// Loads all data, asking the sources only for what is missing or old.

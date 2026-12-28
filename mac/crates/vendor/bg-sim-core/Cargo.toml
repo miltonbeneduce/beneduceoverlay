@@ -1,0 +1,17 @@
+[package]
+name = "bg-sim-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bg-card-db = { path = "../bg-card-db" }
+bg-state-engine = { path = "../bg-state-engine" }
+rand_core.workspace = true
+rand_xoshiro.workspace = true
+rayon.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -1,4 +1,4 @@
-# Builds the zips for Windows and macOS and publishes them when a version tag is pushed. To release a new version, raise
+# Builds the zip and publishes it when a version tag is pushed. To release a new version, raise
 # `version` in Cargo.toml, commit, and push a tag such as v0.2.0.
 name: Release
 
@@ -10,22 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  mac:
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
-      - run: scripts/release-mac.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mac
-          path: target/dist/*-mac.zip
-          if-no-files-found: error
-
-  # Only publishes when both systems are ready.
   release:
-    needs: mac
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -38,17 +23,12 @@ jobs:
           rustup toolchain install 1.100.0 --profile minimal
           rustup default 1.100.0
           .\scripts\release.ps1
-      - uses: actions/download-artifact@v4
-        with:
-          name: mac
-          path: mac
       - name: Publish
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $zip = @(Get-Item target\dist\BeneduceOverlay-*.zip, mac\BeneduceOverlay-*-mac.zip | ForEach-Object FullName)
-          if ($zip.Count -ne 2) { throw "expected two zips, found $zip" }
-          $notes = 'Windows: download the zip without `mac`, extract it and start `beneduce-overlay.exe`. macOS: download the zip with `mac`, and move the app to your Applications folder. The readme explains how to open it the first time.'
+          $zip = (Get-Item target\dist\BeneduceOverlay-*.zip).FullName
+          $notes = 'Download the zip below, extract it and start `beneduce-overlay.exe`.'
           gh release create $env:GITHUB_REF_NAME $zip --verify-tag --title "BeneduceOverlay $env:GITHUB_REF_NAME" --notes $notes
           if ($LASTEXITCODE -ne 0) { throw 'publishing failed' }

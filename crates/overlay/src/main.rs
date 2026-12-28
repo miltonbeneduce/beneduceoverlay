@@ -10,9 +10,6 @@ mod history;
 mod lobby;
 mod odds;
 mod opponents;
-#[cfg_attr(windows, path = "win/mod.rs")]
-#[cfg_attr(target_os = "macos", path = "mac/mod.rs")]
-mod os;
 mod pictures;
 #[cfg(test)]
 mod preview;
@@ -24,9 +21,14 @@ mod source;
 mod stats;
 mod table;
 mod tray;
+mod window;
 
 use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
+use windows::{
+    Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
+    core::{HSTRING, w},
+};
 
 pub struct Options {
     /// Saved log to play instead of following the game.
@@ -60,7 +62,15 @@ fn options() -> Result<Options> {
 fn main() {
     if let Err(error) = options().and_then(app::run) {
         eprintln!("{error:#}");
-        os::shell::alert(&format!("{error:#}"));
+        // SAFETY: both strings are valid and null-terminated.
+        unsafe {
+            MessageBoxW(
+                None,
+                &HSTRING::from(format!("{error:#}")),
+                w!("Beneduce Overlay"),
+                MB_OK | MB_ICONERROR,
+            );
+        }
         std::process::exit(1);
     }
 }
