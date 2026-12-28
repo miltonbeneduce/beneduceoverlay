@@ -1,5 +1,6 @@
 //! The few things this window asks of Windows itself.
 
+use eframe::egui::FontData;
 use windows::{
     Win32::{
         Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
@@ -46,8 +47,11 @@ pub fn alert(text: &str) {
     }
 }
 
-/// Windows' own font, normal and bold: the file, and which font inside it.
-pub fn fonts() -> [(String, u32); 2] {
+/// Windows' own font, normal and bold.
+pub fn fonts() -> [Option<FontData>; 2] {
     let windows = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
-    ["segoeui.ttf", "segoeuib.ttf"].map(|file| (format!("{windows}\\Fonts\\{file}"), 0))
+    ["segoeui.ttf", "segoeuib.ttf"].map(|file| {
+        let bytes = std::fs::read(format!("{windows}\\Fonts\\{file}")).ok()?;
+        Some(FontData::from_owned(bytes))
+    })
 }

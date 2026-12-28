@@ -1,5 +1,6 @@
 //! The few things this window asks of macOS itself.
 
+use eframe::egui::FontData;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAlert, NSAlertStyle, NSApplicationActivationOptions, NSRunningApplication};
 use objc2_foundation::NSString;
@@ -64,7 +65,11 @@ pub fn alert(text: &str) {
     alert.runModal();
 }
 
-/// A font every Mac has, normal and bold: the file, and which font inside it.
-pub fn fonts() -> [(String, u32); 2] {
-    [0, 1].map(|index| ("/System/Library/Fonts/HelveticaNeue.ttc".into(), index))
+/// Selawik by Microsoft, whose letters are as wide as those of Windows' own font: normal and bold.
+pub fn fonts() -> [Option<FontData>; 2] {
+    let files: [&[u8]; 2] = [
+        include_bytes!("../../../assets/selawik/selawk.ttf"),
+        include_bytes!("../../../assets/selawik/selawkb.ttf"),
+    ];
+    files.map(|file| Some(FontData::from_static(file)))
 }

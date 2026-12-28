@@ -16,21 +16,19 @@ pub const UP: Color32 = Color32::from_rgb(115, 199, 143);
 pub const DOWN: Color32 = Color32::from_rgb(230, 122, 115);
 pub const EVEN: Color32 = Color32::from_rgb(120, 125, 133);
 
-/// Uses the system's own font, with egui's as a fallback.
+/// Uses the font of the overlay, with egui's as a fallback.
 pub fn fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    let mut add = |name: &str, (file, index): &(String, u32), family: FontFamily| {
-        if let Ok(bytes) = std::fs::read(file) {
-            let mut font = FontData::from_owned(bytes);
-            font.index = *index;
+    let mut add = |name: &str, font: Option<FontData>, family: FontFamily| {
+        if let Some(font) = font {
             fonts.font_data.insert(name.to_owned(), Arc::new(font));
             let list = fonts.families.entry(family).or_default();
             list.insert(0, name.to_owned());
         }
     };
     let [normal, strong] = crate::os::fonts();
-    add("system", &normal, FontFamily::Proportional);
-    add("system-bold", &strong, bold());
+    add("system", normal, FontFamily::Proportional);
+    add("system-bold", strong, bold());
     let fallback = fonts.families[&FontFamily::Proportional].clone();
     fonts.families.entry(bold()).or_default().extend(fallback);
     ctx.set_fonts(fonts);

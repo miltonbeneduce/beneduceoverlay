@@ -62,6 +62,7 @@ codesign --verify --deep --strict "$app"
 cp LICENSE NOTICE.md README.md "$folder"
 cp -R docs "$folder"
 python3 scripts/licences.py "$folder/THIRD-PARTY.txt"
+cp assets/selawik/LICENSE.txt "$folder/FONT-LICENSE.txt"
 
 ditto -c -k --keepParent "$folder" "$folder.zip"
 echo "$folder.zip ($(du -h "$folder.zip" | cut -f1 | tr -d ' '))"

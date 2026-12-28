@@ -29,6 +29,13 @@ marked with `Local change:` in the code and listed here (all made in December 20
   spells also comes from the player's own tags; its threads run at a lower priority on a Mac too.
 - `bg-log-watcher`: finds the game's logs and `log.config` on a Mac.
 
+## Font on a Mac
+
+Windows draws text with its own font, Segoe UI. The version for a Mac contains
+[Selawik](https://github.com/microsoft/Selawik) by Microsoft instead, which is made to replace it.
+Copyright 2015, Microsoft Corporation, with Reserved Font Name Selawik, licensed under the SIL Open
+Font License 1.1 (see `assets/selawik/LICENSE.txt`).
+
 ## Memory layout
 
 The Mono runtime layout in `crates/bo-mem` follows

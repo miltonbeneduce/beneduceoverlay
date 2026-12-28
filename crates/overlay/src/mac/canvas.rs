@@ -5,11 +5,7 @@
 use crate::canvas::{Art, BACKGROUND, BORDER, Color, Text};
 use anyhow::{Context, Result};
 use bo_core::layout::Rect;
-use objc2::rc::{Retained, autoreleasepool};
-use objc2_app_kit::{
-    NSFont, NSFontWeight, NSFontWeightBold, NSFontWeightMedium, NSFontWeightRegular,
-    NSFontWeightSemibold,
-};
+use objc2::rc::autoreleasepool;
 use objc2_core_foundation::{
     CFAttributedString, CFBoolean, CFData, CFDictionary, CFRange, CFRetained, CFString, CFType,
     CGAffineTransform, CGPoint, CGRect, CGSize,
@@ -20,7 +16,8 @@ use objc2_core_graphics::{
     CGImageByteOrderInfo, CGMutablePath, CGPath, kCGColorSpaceSRGB,
 };
 use objc2_core_text::{
-    CTLine, CTTypesetter, kCTFontAttributeName, kCTForegroundColorFromContextAttributeName,
+    CTFont, CTFontDescriptor, CTFontManagerCreateFontDescriptorFromData, CTLine, CTTypesetter,
+    kCTFontAttributeName, kCTForegroundColorFromContextAttributeName,
 };
 use std::cell::RefCell;
 
@@ -86,24 +83,38 @@ impl Bitmap {
     }
 }
 
-fn weight(weight: i32) -> NSFontWeight {
-    // SAFETY: constants of the system.
-    unsafe {
-        match weight {
-            ..450 => NSFontWeightRegular,
-            450..550 => NSFontWeightMedium,
-            550..650 => NSFontWeightSemibold,
-            _ => NSFontWeightBold,
-        }
-    }
+/// Selawik by Microsoft, whose letters are as wide as those of Segoe UI: normal, semibold and bold.
+const FONTS: [&[u8]; 3] = [
+    include_bytes!("../../../../assets/selawik/selawk.ttf"),
+    include_bytes!("../../../../assets/selawik/selawksb.ttf"),
+    include_bytes!("../../../../assets/selawik/selawkb.ttf"),
+];
+
+thread_local! {
+    static DESCRIPTORS: [Option<CFRetained<CTFontDescriptor>>; 3] = FONTS.map(|file| {
+        // SAFETY: valid data.
+        unsafe { CTFontManagerCreateFontDescriptorFromData(&CFData::from_bytes(file)) }
+    });
+}
+
+fn font(text: &Text) -> Result<CFRetained<CTFont>> {
+    let index = match text.weight {
+        ..550 => 0,
+        550..650 => 1,
+        _ => 2,
+    };
+    DESCRIPTORS.with(|fonts| {
+        let font = fonts[index].as_deref().context("no font")?;
+        // SAFETY: no transform is given.
+        Ok(unsafe { CTFont::with_font_descriptor(font, text.size.into(), std::ptr::null()) })
+    })
 }
 
 fn attributed(text: &Text) -> Result<CFRetained<CFAttributedString>> {
-    let font: Retained<NSFont> =
-        NSFont::systemFontOfSize_weight(f64::from(text.size), weight(text.weight));
-    // SAFETY: an NSFont is also a CTFont, and therefore a CFType. The keys are constants.
+    let font = font(text)?;
+    // SAFETY: the keys are constants.
     let attributes = unsafe {
-        let font: &CFType = &*Retained::as_ptr(&font).cast();
+        let font: &CFType = &font;
         CFDictionary::<CFString, CFType>::from_slices(
             &[
                 kCTFontAttributeName,
@@ -461,5 +472,20 @@ mod tests {
         assert_eq!(two, one * 2.0);
         let wide = painter.measure(&text("word word")).unwrap();
         assert!(wide > 120.0 && wide < 300.0, "{wide}");
+    }
+
+    #[test]
+    fn letters_are_as_wide_as_in_the_font_of_windows() {
+        let painter = Painter::new().unwrap();
+        for (weight, width) in [(400, 1104.0), (600, 1153.0), (700, 1178.0)] {
+            let text = Text {
+                text: "0".into(),
+                size: 2048.0,
+                weight,
+                color: [1.0; 4],
+            };
+            let measured = painter.measure(&text).unwrap();
+            assert!((measured - width).abs() < 0.5, "{weight}: {measured}");
+        }
     }
 }
