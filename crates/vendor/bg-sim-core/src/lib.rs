@@ -2689,6 +2689,7 @@ fn set_current_thread_below_normal() {
     }
 }
 
+// Local change: Macs have priorities too.
 #[cfg(target_os = "macos")]
 fn set_current_thread_below_normal() {
     unsafe extern "C" {

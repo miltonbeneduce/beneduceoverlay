@@ -13,6 +13,7 @@ pub enum LoggingUpdate {
 }
 
 pub fn default_log_config() -> Option<PathBuf> {
+    // Local change: where the game keeps this file on a Mac.
     if cfg!(target_os = "macos") {
         let preferences = env::home_dir()?.join("Library/Preferences");
         return Some(preferences.join("Blizzard/Hearthstone/log.config"));
@@ -50,6 +51,8 @@ pub fn discover_logs() -> Option<PathBuf> {
         .filter(|path| path.is_dir())
 }
 
+/// Local change: finds the game on a Mac.
+///
 /// The folder with `Hearthstone.app`, if the game already wrote logs there.
 #[cfg(target_os = "macos")]
 fn mac_install() -> Option<PathBuf> {
