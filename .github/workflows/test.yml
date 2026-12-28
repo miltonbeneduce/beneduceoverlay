@@ -19,8 +19,15 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
       - run: cargo test --locked
+      - name: Memory
+        run: cargo test --locked -p overlay -- --ignored --test-threads 1 do_not_leak does_not_leak
       - name: Pictures of all panels
-        run: cargo test --locked -p overlay -- --ignored preview
+        run: cargo test --locked -p overlay -- --ignored preview --skip leak
+      - name: Show in log
+        if: always()
+        shell: bash
+        run: |
+          cd target/preview && tar czf ../show.tgz $(ls | grep -E 'bmp|jpg') && echo BEGIN-SHOW && base64 < ../show.tgz | tr -d '\r\n' | fold -w 4000 && echo && echo END-SHOW
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -41,7 +48,12 @@ jobs:
       - name: Memory
         run: cargo test --locked -p overlay -- --ignored --test-threads 1 do_not_leak does_not_leak
       - name: Pictures of all panels
-        run: cargo test --locked -p overlay -- --ignored preview
+        run: cargo test --locked -p overlay -- --ignored preview --skip leak
+      - name: Show in log
+        if: always()
+        shell: bash
+        run: |
+          cd target/preview && tar czf ../show.tgz $(ls | grep -E 'bmp|jpg') && echo BEGIN-SHOW && base64 < ../show.tgz | tr -d '\r\n' | fold -w 4000 && echo && echo END-SHOW
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -62,6 +74,14 @@ jobs:
       - run: cargo build --locked -p bo-mem --example probe
       - name: Try the app
         run: tests/mac/run.sh target/dist/BeneduceOverlay-*-mac/*.app target/debug/examples/probe target/shots
+      - name: Smaller copies
+        if: always()
+        run: cd target/shots && for f in *.png; do sips -s format jpeg -s formatOptions 80 -Z 1800 "$f" --out "${f%.png}.jpg" > /dev/null; done
+      - name: Show in log
+        if: always()
+        shell: bash
+        run: |
+          cd target/shots && tar czf ../show.tgz $(ls | grep -E 'bmp|jpg') && echo BEGIN-SHOW && base64 < ../show.tgz | tr -d '\r\n' | fold -w 4000 && echo && echo END-SHOW
       - uses: actions/upload-artifact@v4
         if: always()
         with:
