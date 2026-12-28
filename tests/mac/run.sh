@@ -25,7 +25,7 @@ check() { # what, command...
 limit() { perl -e 'alarm shift; exec @ARGV or die' "$@"; }
 mkdir -p "$shots" "$data" "$game"
 build=$(mktemp -d)
-trap 'kill $(jobs -p) 2>/dev/null' EXIT
+trap 'kill -9 $(jobs -p) 2>/dev/null; pkill -9 -x Hearthstone' EXIT
 # Shows what a test is waiting for, if one does.
 (
     number=0
@@ -43,7 +43,7 @@ clang "${both[@]}" -O2 -dynamiclib "$here/mono.c" -o "$inside/Frameworks/libmono
 clang "${both[@]}" -fobjc-arc -framework Cocoa "$here/game.m" "$inside/Frameworks/libmonobdwgc-2.0.dylib" \
     -o "$inside/MacOS/Hearthstone" || exit 1
 clang -fobjc-arc -framework Cocoa -framework Carbon "$here/input.m" -o "$build/input" || exit 1
-input="$build/input"
+input() { limit 10 "$build/input" "$@"; }
 plutil -create xml1 "$inside/Info.plist"
 plutil -insert CFBundleIdentifier -string "unity.Blizzard Entertainment.Hearthstone" "$inside/Info.plist"
 plutil -insert CFBundleExecutable -string Hearthstone "$inside/Info.plist"
@@ -98,31 +98,31 @@ for source in GameState PowerTaskList; do
 done
 sleep 9
 screencapture -x "$shots/3-shop.png"
-"$input" windows
-frame=$("$input" windows | sed -n 's/^Hearthstone layer 0: \([-0-9.]*\) \([-0-9.]*\) .*/\1 \2/p' | head -1)
+input windows
+frame=$(input windows | sed -n 's/^Hearthstone layer 0: \([-0-9.]*\) \([-0-9.]*\) .*/\1 \2/p' | head -1)
 read -r x y <<< "$frame"
 # The buttons are 50 of 1080 lines below the top of the game, which starts below its title bar.
-button=$("$input" windows | awk -v y="$y" '/^(Beneduce Overlay|beneduce-overlay) layer 25/ {
+button=$(input windows | awk -v y="$y" '/^(Beneduce Overlay|beneduce-overlay) layer 25/ {
     split($0, part, ": "); split(part[2], n, " "); split(n[3], s, "x")
     if (n[2] - y >= 55 && n[2] - y <= 72 && n[1] > 800) print n[1] + 14, n[2] + s[2] / 2 }' | head -1)
 echo "game at $frame, first button at $button"
 check "shows the buttons beside the game" test -n "$button"
-"$input" click $button
+input click $button
 sleep 4
 screencapture -x "$shots/4-tier.png"
 check "a click on a panel does not reach the game" sh -c "! grep -q click '$build/game.txt'"
-"$input" click $((${x%.*} + 500)) $((${y%.*} + 400))
+input click $((${x%.*} + 500)) $((${y%.*} + 400))
 sleep 0.5
 check "a click beside the panels reaches the game" grep -q "game click" "$build/game.txt"
-"$input" key 3 control
+input key 3 control
 sleep 1
-for key in 2 15 0 5 31 45 45 51; do "$input" key $key; done
+for key in 2 15 0 5 31 45 45 51; do input key $key; done
 sleep 4
 screencapture -x "$shots/5-search.png"
 check "what is searched for does not reach the game" sh -c "! grep -q key '$build/game.txt'"
-"$input" key 36
+input key 36
 sleep 0.5
-"$input" key 7
+input key 7
 sleep 0.5
 check "the game gets its keys back" grep -q "game key x" "$build/game.txt"
 cat "$build/game.txt"
@@ -135,7 +135,7 @@ sleep 1
 "$inside/MacOS/Hearthstone" full > /dev/null &
 sleep 5
 screencapture -x "$shots/7-full-screen.png"
-"$input" windows | grep -iE "hearthstone|beneduce|layer 24"
+input windows | grep -iE "hearthstone|beneduce|layer 24"
 check "still runs" kill -0 $overlay
 ps -o rss=,%cpu= -p $overlay
 pkill -x Hearthstone
