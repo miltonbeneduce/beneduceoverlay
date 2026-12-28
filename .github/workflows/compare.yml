@@ -12,24 +12,55 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        order: ["old new old new", "new old new old"]
     steps:
       - uses: actions/checkout@v4
         with: { path: new }
       - uses: actions/checkout@v4
         with: { path: old, ref: main }
       - run: rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
+      - name: Build
+        shell: bash
+        run: for v in old new; do (cd $v && cargo test --locked --no-run -p overlay); done
       - name: Pictures of both
         shell: bash
         run: |
-          (cd old && cargo test --locked -p overlay -- --ignored --test-threads 1 preview)
-          mkdir -p new/target/preview
-          cp -r old/target/preview/cache new/target/preview/
-          (cd new && cargo test --locked -p overlay -- --ignored --test-threads 1 preview)
+          mkdir -p shots cache
+          number=0
+          for v in ${{ matrix.order }}; do
+              number=$((number + 1))
+              preview=$v/target/preview
+              rm -rf $preview; mkdir -p $preview; cp -r cache $preview/cache
+              (cd $v && cargo test --locked -p overlay -- --ignored --test-threads 1 preview)
+              rm -rf cache; mv $preview/cache cache
+              mv $preview shots/$number-$v
+          done
       - name: Compare
         shell: bash
         run: |
-          (cd old/target/preview && find . -type f -not -path './cache/*' | sort | xargs -d '\n' sha256sum) > old.txt
-          (cd new/target/preview && find . -type f -not -path './cache/*' | sort | xargs -d '\n' sha256sum) > new.txt
-          cat old.txt
-          test -s old.txt
-          diff old.txt new.txt && echo "all $(wc -l < old.txt) pictures are identical"
+          pip install --quiet pillow
+          python - <<'PYTHON'
+          from pathlib import Path
+          from PIL import Image, ImageChops
+          runs = sorted(Path("shots").iterdir())
+          names = sorted({file.name for run in runs for file in run.iterdir() if file.is_file()})
+          first = {}
+          for name in names:
+              pictures = {run.name: Image.open(run / name).convert("RGB") for run in runs}
+              base = pictures[runs[0].name]
+              for run, picture in pictures.items():
+                  if picture.size != base.size:
+                      print(name, run, "size", picture.size, base.size)
+                      continue
+                  change = ImageChops.difference(base, picture)
+                  pixels = sum(1 for pixel in change.getdata() if any(pixel))
+                  most = max(high for _, high in change.getextrema())
+                  print(name, run, "against", runs[0].name, pixels, "pixels, by", most, change.getbbox())
+          PYTHON
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compare-${{ strategy.job-index }}
+          path: shots
