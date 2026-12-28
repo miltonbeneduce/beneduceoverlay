@@ -5,6 +5,8 @@ statistics while you play and keeps a history of your matches. It never plays fo
 
 **[Download the latest version](https://github.com/miltonbeneduce/beneduceoverlay/releases/latest)**
 
+**New: now also for macOS!** See [how to get started on a Mac](#on-a-mac).
+
 ![Game review: every fight of a match, with the odds of another order](docs/images/review.png)
 
 ## Get started

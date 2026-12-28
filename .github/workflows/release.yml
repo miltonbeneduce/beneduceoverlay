@@ -1,5 +1,6 @@
 # Builds both versions and publishes them together, as two downloads, when a version tag is pushed. To
-# release a new version, raise `version` in Cargo.toml, commit, and push a tag such as v0.2.0.
+# release a new version, raise `version` in Cargo.toml, write what is new in release-notes.md, commit,
+# and push a tag such as v0.2.0.
 name: Release
 
 on:
@@ -11,7 +12,7 @@ permissions:
 
 jobs:
   mac:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -35,6 +36,7 @@ jobs:
         run: |
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           if ($env:GITHUB_REF_NAME -ne "v$version") { throw "the tag does not match version $version" }
+          if (-not (Select-String -Path .github\release-notes.md -SimpleMatch "BeneduceOverlay-$version.zip")) { throw "release-notes.md is not about version $version" }
           rustup toolchain install 1.100.0 --profile minimal
           rustup default 1.100.0
           .\scripts\release.ps1
@@ -49,6 +51,5 @@ jobs:
         run: |
           $zip = @(Get-Item target\dist\BeneduceOverlay-*.zip, mac\BeneduceOverlay-*-mac.zip | ForEach-Object FullName)
           if ($zip.Count -ne 2) { throw "expected two zips, found $zip" }
-          $notes = 'Windows: download the zip without `mac`, extract it and start `beneduce-overlay.exe`. macOS: download the zip with `mac`, and move the app to your Applications folder. The readme explains how to open it the first time.'
-          gh release create $env:GITHUB_REF_NAME $zip --verify-tag --title "BeneduceOverlay $env:GITHUB_REF_NAME" --notes $notes
+          gh release create $env:GITHUB_REF_NAME $zip --verify-tag --title "BeneduceOverlay $env:GITHUB_REF_NAME" --notes-file .github/release-notes.md
           if ($LASTEXITCODE -ne 0) { throw 'publishing failed' }
