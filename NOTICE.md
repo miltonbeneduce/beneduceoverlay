@@ -10,8 +10,8 @@ mechanics and artwork are trademarks and/or copyrights of Blizzard Entertainment
 Copyright its authors, licensed GPL-3.0-or-later.
 
 - Upstream commit: `f246baa0cb94a646a578d063446ea820a83f8c8a` (2026-12-22)
-- Copied unmodified: `bg-card-db`, `bg-log-watcher`
-- Copied and changed: `bg-state-engine`, `bg-sim-core`, as listed below
+- Copied unmodified: `bg-card-db`
+- Copied and changed: `bg-log-watcher`, `bg-state-engine`, `bg-sim-core`, as listed below
 - `crates/vendor/examples/` holds three upstream example files used by those crates' tests
 
 The positions of the leaderboard portraits and of the cards the game enlarges
@@ -26,12 +26,14 @@ marked with `Local change:` in the code and listed here (all made in December 20
   their turn to attack.
 - `bg-sim-core`: a board that fights again in Duos keeps its order of attack; Y'Shaarj left over from
   an earlier fight no longer brings back itself, and is reported as uncertain; the bonus of Tavern
-  spells also comes from the player's own tags.
+  spells also comes from the player's own tags; its threads run at a lower priority on a Mac too.
+- `bg-log-watcher`: finds the game's logs and `log.config` on a Mac.
 
 ## Memory layout
 
 The Mono runtime layout in `crates/bo-mem` follows
-[unityspy](https://github.com/hackf5/unityspy), used under this licence:
+[unityspy](https://github.com/hackf5/unityspy), used under the licence below. The values for a Mac were
+computed from the headers of [Unity's Mono](https://github.com/Unity-Technologies/mono).
 
 ```text
 MIT License

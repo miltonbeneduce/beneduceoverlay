@@ -1,9 +1,10 @@
 //! Prints what can be read from the running game.
 
-use bo_mem::GameProcess;
-use std::time::Instant;
-
+#[cfg(any(windows, target_os = "macos"))]
 fn main() {
+    use bo_mem::GameProcess;
+    use std::time::Instant;
+
     let Some(id) = GameProcess::id() else {
         println!("Hearthstone is not running");
         return;
@@ -26,3 +27,6 @@ fn main() {
         Err(error) => println!("failed after {:.1?}: {error}", started.elapsed()),
     }
 }
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn main() {}

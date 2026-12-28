@@ -1,0 +1,35 @@
+# Checks once that the Windows version draws exactly what it drew before the Mac version was added.
+name: Compare
+
+on:
+  push:
+    branches: [claude/fervent-ptolemy-j5p90i]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: new }
+      - uses: actions/checkout@v4
+        with: { path: old, ref: main }
+      - run: rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
+      - name: Pictures of both
+        shell: bash
+        run: |
+          (cd old && cargo test --locked -p overlay -- --ignored --test-threads 1 preview)
+          mkdir -p new/target/preview
+          cp -r old/target/preview/cache new/target/preview/
+          (cd new && cargo test --locked -p overlay -- --ignored --test-threads 1 preview)
+      - name: Compare
+        shell: bash
+        run: |
+          (cd old/target/preview && find . -type f -not -path './cache/*' | sort | xargs -d '\n' sha256sum) > old.txt
+          (cd new/target/preview && find . -type f -not -path './cache/*' | sort | xargs -d '\n' sha256sum) > new.txt
+          cat old.txt
+          test -s old.txt
+          diff old.txt new.txt && echo "all $(wc -l < old.txt) pictures are identical"
