@@ -6,7 +6,7 @@ Set-Location $root
 
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
 $target = Join-Path $root 'target\dist'
-$folder = Join-Path $target "BeneduceOverlay-$version"
+$folder = Join-Path $target "BeneduceOverlay-$version-windows"
 $zip = "$folder.zip"
 
 $cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
@@ -39,7 +39,7 @@ New-Item -ItemType Directory $folder | Out-Null
 foreach ($name in 'beneduce-overlay.exe', 'beneduce-companion.exe') {
     Copy-Item (Join-Path $target "release\$name") $folder
 }
-Copy-Item LICENSE, NOTICE.md, README.md $folder
+Copy-Item LICENSE, NOTICE.md, README.md, 'packaging\windows\Install on Windows.txt' $folder
 # The pictures in the readme.
 Copy-Item docs $folder -Recurse
 

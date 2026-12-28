@@ -59,7 +59,7 @@ codesign --force --sign "$identity" "$companion"
 codesign --force --sign "$identity" --entitlements "$packaging/overlay.entitlements" "$app"
 codesign --verify --deep --strict "$app"
 
-cp LICENSE NOTICE.md README.md "$folder"
+cp LICENSE NOTICE.md README.md "$packaging/Install on a Mac.txt" "$folder"
 cp -R docs "$folder"
 python3 scripts/licences.py "$folder/THIRD-PARTY.txt"
 cp assets/selawik/LICENSE.txt "$folder/FONT-LICENSE.txt"

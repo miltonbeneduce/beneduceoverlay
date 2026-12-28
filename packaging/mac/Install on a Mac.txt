@@ -1,0 +1,74 @@
+BENEDUCE OVERLAY FOR MAC
+
+This download is only for Macs with macOS 12 or newer (Intel or Apple processor). For Windows,
+download the file that ends in "-windows.zip":
+https://github.com/miltonbeneduce/beneduceoverlay/releases/latest
+
+
+INSTALL
+
+1. Drag "Beneduce Overlay" to your Applications folder. You need nothing else from this folder.
+2. Start it. macOS blocks it the first time, because the app is not registered with Apple.
+3. Open System Settings > Privacy & Security, scroll down and click "Open Anyway".
+4. If the overlay asks you to restart Hearthstone, quit the game with Cmd+Q and start it again.
+5. If you let the overlay read the game's memory, macOS may ask for your password when Hearthstone
+   starts.
+6. Remove Hearthstone's log limit, as described below. Otherwise the overlay may stop during long
+   matches.
+7. Open the Battlegrounds screen. The panels appear by themselves there and during matches.
+
+The overlay has a gold "BO" icon in the menu bar. Click it for settings, match history and game
+review. It closes together with Hearthstone, so start it again the next time you play. You can
+change that in the settings.
+
+
+REMOVE HEARTHSTONE'S LOG LIMIT (recommended, once)
+
+Why: the overlay follows your match in a log that Hearthstone writes. Hearthstone stops writing it
+at about 10 MB, and a long match needs more. The overlay then no longer knows what happens.
+
+What it does: the command below creates one small text file, client.config, in Hearthstone's folder.
+It tells the game not to limit its logs. If the file already exists, the command changes nothing and
+only shows it. The overlay never does this by itself, so it is your choice.
+
+The risks:
+- Hearthstone's logs can grow large. If your disk gets full, quit the game and delete old folders in
+  /Applications/Hearthstone/Logs.
+- It is a setting inside the game's folder that Blizzard does not document for players. Nothing in
+  the match changes, and we know of no problems with it, but we cannot promise what Blizzard thinks
+  of it. A game update may also remove it or stop using it.
+
+How:
+1. Quit Hearthstone with Cmd+Q.
+2. Open Terminal (press Cmd+Space, type "Terminal", press Enter), paste this line and press Enter:
+
+f=/Applications/Hearthstone/client.config; [ -e "$f" ] || printf '[Log]\nFileSizeLimit.Int=-1\n' > "$f"; cat "$f"
+
+3. It must show these two lines:
+
+[Log]
+FileSizeLimit.Int=-1
+
+   If it shows something else, the file already existed. Add the two lines to it yourself, or leave
+   it as it is.
+4. Start Hearthstone again.
+
+If it says "No such file or directory", Hearthstone is installed in another folder. Use that folder
+in the command instead.
+
+To undo it: quit Hearthstone and remove those two lines from client.config in
+/Applications/Hearthstone. If nothing else is in the file, you can delete it.
+
+
+UPDATE
+
+Quit the overlay with its icon, then drag the new "Beneduce Overlay" to Applications and choose
+"Replace". macOS may block it once again, as in step 2. Your history is kept.
+
+
+REMOVE
+
+Delete "Beneduce Overlay" from Applications. To remove your history and settings too, delete the
+folder BeneduceOverlay in both of these places (in Finder: Go > Go to Folder):
+~/Library/Application Support
+~/Library/Caches

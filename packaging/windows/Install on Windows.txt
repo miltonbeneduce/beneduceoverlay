@@ -1,0 +1,30 @@
+BENEDUCE OVERLAY FOR WINDOWS
+
+This download is only for Windows. For a Mac, download the file that ends in "-mac.zip":
+https://github.com/miltonbeneduce/beneduceoverlay/releases/latest
+
+
+INSTALL
+
+1. Extract the whole zip to a folder of your choice.
+2. Start beneduce-overlay.exe. If Windows warns about an unknown publisher, click "More info",
+   then "Run anyway".
+3. Set Hearthstone to windowed or borderless fullscreen.
+4. If the overlay asks you to restart Hearthstone, do that once.
+5. Open the Battlegrounds screen. The panels appear by themselves there and during matches.
+
+The overlay has an icon beside the clock. Right-click it for settings, match history and game
+review. It closes together with Hearthstone, so start it again the next time you play. You can
+change that in the settings.
+
+
+UPDATE
+
+Quit the overlay with its icon, then replace the old files with the new ones. Your history is kept.
+
+
+REMOVE
+
+Delete the folder. To remove your history and settings too, delete these two folders:
+%APPDATA%\BeneduceOverlay
+%LOCALAPPDATA%\BeneduceOverlay

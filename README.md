@@ -3,41 +3,89 @@
 A free overlay for Hearthstone **Battlegrounds** (Solo and Duos) on Windows and macOS. It shows
 statistics while you play and keeps a history of your matches. It never plays for you.
 
-**[Download the latest version](https://github.com/miltonbeneduce/beneduceoverlay/releases/latest)**
+| | Windows | Mac |
+| --- | --- | --- |
+| **Download** | [`BeneduceOverlay-…-windows.zip`](https://github.com/miltonbeneduce/beneduceoverlay/releases/latest) | [`BeneduceOverlay-…-mac.zip`](https://github.com/miltonbeneduce/beneduceoverlay/releases/latest) |
+| **Instructions** | [Install on Windows](#install-on-windows) | [Install on a Mac](#install-on-a-mac) |
 
-**New: now also for macOS!** See [how to get started on a Mac](#on-a-mac).
+Both do the same. They only differ in how you install them.
 
 ![Game review: every fight of a match, with the odds of another order](docs/images/review.png)
 
-## Get started
+## Install on Windows
 
-### On Windows
-
-1. **[Download](https://github.com/miltonbeneduce/beneduceoverlay/releases/latest)** the file
-   `BeneduceOverlay-….zip` (without `mac`) under "Assets".
-2. Extract the zip anywhere.
-3. Start `beneduce-overlay.exe`. If Windows warns about an unknown publisher, click
+1. **[Download](https://github.com/miltonbeneduce/beneduceoverlay/releases/latest)** the file that
+   ends in `-windows.zip` under "Assets", and extract it anywhere.
+2. Start `beneduce-overlay.exe`. If Windows warns about an unknown publisher, click
    "More info", then "Run anyway".
-4. Set Hearthstone to windowed or borderless fullscreen. If the overlay asks you to restart
+3. Set Hearthstone to windowed or borderless fullscreen. If the overlay asks you to restart
    Hearthstone, do that once.
-5. Play Battlegrounds. The overlay appears by itself.
+4. Open the Battlegrounds screen. The panels appear by themselves there and during matches.
 
 Right-click the tray icon beside the clock for settings, match history and game review.
 
-### On a Mac
+**Update:** quit the overlay in the tray menu, then replace the old files with the new ones.
+
+**Remove:** delete the extracted folder. To remove your history and settings too, delete
+`%APPDATA%\BeneduceOverlay` and `%LOCALAPPDATA%\BeneduceOverlay`.
+
+## Install on a Mac
 
 Needs macOS 12 or newer, with an Intel or Apple processor.
 
-1. **[Download](https://github.com/miltonbeneduce/beneduceoverlay/releases/latest)** the file
-   `BeneduceOverlay-…-mac.zip` under "Assets", and open it.
+1. **[Download](https://github.com/miltonbeneduce/beneduceoverlay/releases/latest)** the file that
+   ends in `-mac.zip` under "Assets", and open it.
 2. Drag **Beneduce Overlay** to your Applications folder and start it.
 3. macOS blocks it the first time, because the app is not registered with Apple. Open
    **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
-4. If the overlay asks you to restart Hearthstone, do that once.
-5. Play Battlegrounds, in a window or in full screen. The overlay appears by itself.
+4. If the overlay asks you to restart Hearthstone, quit the game with **Cmd+Q** and start it again.
+5. [Remove Hearthstone's log limit](#remove-hearthstones-log-limit-on-a-mac), or the overlay may stop
+   during long matches.
+6. Open the Battlegrounds screen. The panels appear by themselves there and during matches, in a
+   window and in full screen.
 
-Click the icon in the menu bar for settings, match history and game review. This is what the rest of
-this page calls the tray menu. Everything works as on Windows, also the shortcut **Ctrl+F**.
+Click the gold icon in the menu bar for settings, match history and game review. This is what the
+rest of this page calls the tray menu. The shortcut to search is **Ctrl+F**, as on Windows.
+
+**Update:** quit the overlay in its menu, then drag the new one to Applications and choose "Replace".
+macOS may block it once again, as in step 3.
+
+**Remove:** delete the app. To remove your history and settings too, delete `BeneduceOverlay` in
+`~/Library/Application Support` and in `~/Library/Caches`.
+
+### Remove Hearthstone's log limit on a Mac
+
+**Why:** the overlay follows your match in a log that Hearthstone writes. Hearthstone stops writing it
+at about 10 MB, and a long match needs more. The overlay then no longer knows what happens.
+
+**What it does:** the command below creates one small text file, `client.config`, in Hearthstone's
+folder. It tells the game not to limit its logs. If the file already exists, the command changes
+nothing and only shows it. The overlay never does this by itself, so it is your choice.
+
+**The risks:**
+
+- Hearthstone's logs can grow large. If your disk gets full, quit the game and delete old folders in
+  `/Applications/Hearthstone/Logs`.
+- It is a setting inside the game's folder that Blizzard does not document for players. Nothing in the
+  match changes, and we know of no problems with it, but we cannot promise what Blizzard thinks of it.
+  A game update may also remove it or stop using it.
+
+**How:** quit Hearthstone with **Cmd+Q**, open **Terminal**, paste this and press Enter:
+
+```sh
+f=/Applications/Hearthstone/client.config; [ -e "$f" ] || printf '[Log]\nFileSizeLimit.Int=-1\n' > "$f"; cat "$f"
+```
+
+It must show these two lines. If it shows something else, the file already existed: add the lines to
+it yourself, or leave it as it is. Then start Hearthstone again.
+
+```ini
+[Log]
+FileSizeLimit.Int=-1
+```
+
+**To undo it:** quit Hearthstone and remove those two lines from the file. If nothing else is in it,
+you can delete it.
 
 ## During a match
 
@@ -137,16 +185,14 @@ and those of your favorites forever.
 
 | Problem | What to do |
 | --- | --- |
-| The overlay does not appear | Set Hearthstone to windowed or borderless fullscreen, and restart it once. |
+| The overlay does not appear on Windows | Set Hearthstone to windowed or borderless fullscreen, and restart it once. |
+| The overlay does not appear on a Mac | Look for the gold icon in the menu bar. If it is missing, start the overlay again: it closes together with Hearthstone. Otherwise restart Hearthstone once with Cmd+Q. |
+| The overlay stops during a long match on a Mac | [Remove Hearthstone's log limit](#remove-hearthstones-log-limit-on-a-mac). |
 | Ctrl+F does nothing | Another program uses that shortcut. Click "Find" in the overlay instead. |
-| No ratings are shown | Allow "Read ratings from the game's memory" in the tray menu. |
+| No ratings are shown | Allow "Read ratings from the game's memory" in the tray menu. On a Mac, enter your password if macOS asks for it. |
 
-**Updating:** quit the overlay in the tray menu, then replace the old files with the new ones. Your
-history is kept, but once a new version has opened it, older versions can no longer read it.
-
-**Removing:** delete the extracted folder. To remove your history and settings too, delete
-`%APPDATA%\BeneduceOverlay` and `%LOCALAPPDATA%\BeneduceOverlay`. On a Mac, delete the app, and
-`BeneduceOverlay` in `~/Library/Application Support` and `~/Library/Caches`.
+An update keeps your history, but once a new version has opened it, older versions can no longer read
+it.
 
 ## Build it yourself
 
